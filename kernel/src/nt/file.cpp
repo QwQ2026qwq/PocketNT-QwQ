@@ -140,7 +140,9 @@ static bool set_attributes(const std::string& path, u32 a) {
     a &= kKeptAttributes;
     // Only FSCTL_SET_SPARSE changes this one.
     if (u32 was = 0; getxattr(path.c_str(), kAttributes, &was, sizeof was) == sizeof was) a |= was & FILE_ATTRIBUTE_SPARSE_FILE;
-    return setxattr(path.c_str(), kAttributes, &a, sizeof a, 0) == 0;
+    // Android's FUSE (sdcard) refuses xattr with EIO; an attribute hint is not worth failing the call.
+    if (setxattr(path.c_str(), kAttributes, &a, sizeof a, 0) != 0) logf("set_attributes: %s: %s", path.c_str(), strerror(errno));
+    return true;
 }
 
 struct BasicInfo {
