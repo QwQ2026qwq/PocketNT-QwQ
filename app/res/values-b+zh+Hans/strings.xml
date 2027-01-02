@@ -82,6 +82,7 @@
     <string name="error_space">空间不足：需要 %1$s，可用 %2$s。</string>
     <string name="error_space_button">存储设置</string>
     <string name="error_other_file">PocketNT 不能使用这个文件。需要 Windows 11 %1$s（Arm）的 ESD 文件，语言须是这里提供的语言之一；点“复制链接”可以得到下载地址。</string>
+    <string name="error_iso_file">这个光盘镜像里没有 Windows 11 Arm64 %1$s。PocketNT 装的是 Arm 版 Windows，不是 x64 版。</string>
     <string name="error_damaged">文件已损坏，请重新下载。</string>
     <string name="error_open">无法打开这个文件。</string>
     <string name="error_no_chooser">这台手机上没有可以选择文件的应用。</string>
@@ -118,6 +119,7 @@
     <string name="display_scale_auto_value">缩放：自动（%1$d%% · %2$d DPI）</string>
     <string name="display_scale_custom_value">缩放：%1$d%%（%2$d DPI）</string>
     <string name="display_smooth_zoom">放大时平滑缩放</string>
+    <string name="display_finger_draws">单指绘画和拖动，双指滚动</string>
     <string name="display_smooth_zoom_about">1:1 视图始终保持清晰。关闭后，放大时也使用锐利的邻近像素显示。</string>
     <string name="display_stretch">把画面拉伸到整个屏幕</string>
     <string name="display_stretch_about">适合 640 x 480 等低分辨率的游戏，否则两侧会留黑边。图像会变宽。</string>
@@ -138,8 +140,7 @@
     <string name="display_apply">应用</string>
     <string name="display_restart_about">新的显示缩放将在重新启动 Windows 后生效。</string>
     <string name="bar_mouse">鼠标</string>
-    <string name="bar_capture">鼠标和触控板只给 Windows 用</string>
-    <string name="capture_on">现在触控板的三指、四指手势和屏幕边缘都归 Windows。点一下屏幕，或点任务栏上的菜单按钮，就能拿回指针。</string>
+    <string name="bar_keys">实体键盘只给 Windows 用</string>
     <string name="capture_off">鼠标重新和 Android 共用。</string>
     <string name="bar_own_window">独立窗口</string>
     <string name="bar_shortcut">添加到主屏幕</string>
@@ -160,6 +161,10 @@
     <string name="no_shortcuts">这个主屏幕不支持添加快捷方式。</string>
 
     <!-- The mouse dock -->
+    <string name="pointer_speed">指针速度：%1$d%%</string>
+    <string name="pointer_speed_title">指针速度</string>
+    <string name="pointer_speed_description" formatted="false">可调范围 25-300%，适用于捕获的鼠标、触控板和触屏鼠标。100% 为原来的速度。</string>
+    <string name="pointer_speed_reset" formatted="false">恢复为 100%</string>
     <string name="pointer_size">指针大小：%1$d%%</string>
     <string name="mouse_dock">鼠标按键</string>
     <string name="mouse_dock_off">点一下：左键。两指点一下：右键。长按：拖动。</string>
@@ -171,6 +176,7 @@
     <string name="lost_title">Windows 已停止</string>
     <string name="lost_about">Windows 意外退出，反馈报告里有详细信息。</string>
     <string name="lost_killed">安卓结束了 Windows，原因是要释放内存，或者 Windows 的进程太多。关闭其他应用、少开几个程序，可能会好一些。如果经常这样，可以在安卓的开发者选项里打开“停止限制子进程”（部分手机有这一项）。</string>
+    <string name="lost_killed_old">安卓结束了 Windows，原因是要释放内存，或者 Windows 的进程太多。关闭其他应用、少开几个程序，可能会好一些。如果经常这样，下方的“怎么办”会告诉你如何在这台设备上取消这个限制。</string>
     <string name="lost_forbidden">这台手机的安卓系统禁止了 PocketNT 需要的某个操作。请提交反馈，方便我们修复。</string>
     <string name="lost_crashed">PocketNT 崩溃了（信号 %1$d）。请提交反馈，方便我们修复。</string>
     <string name="lost_fatal">PocketNT 无法继续运行：%1$s</string>
@@ -324,6 +330,14 @@
     <string name="kept_battery">允许 PocketNT 在后台运行</string>
     <string name="kept_battery_about">在“电池”里选择无限制。</string>
     <string name="kept_more">了解更多</string>
+    <string name="kept_adb">用电脑关闭这个限制</string>
+    <string name="kept_adb_about">通过 adb 执行一次；这个安卓版本没有对应的开关。</string>
+    <string name="kept_adb_1213">在开启 USB 调试的情况下把设备连接到电脑，然后运行下面这一行一次：\n\n%1$s</string>
+    <string name="kept_adb_12">Android 12 只有限制本身，没有开关。在开启 USB 调试的情况下把设备连接到电脑，然后运行下面这一行一次：\n\n%1$s\n\n安卓之后可能会重新设回这个限制；如果这样，再运行一次。</string>
+    <string name="kept_adb_copy">复制</string>
+    <string name="kept_adb_copied">已复制</string>
+    <string name="kept_huawei">在华为的“应用启动管理”里允许 PocketNT 保持运行</string>
+    <string name="kept_huawei_about">在那里关闭 PocketNT 的“自动管理”，然后打开出现的三项：允许自启动、允许关联启动、允许后台活动。</string>
     <string name="bar_clean">清理空间</string>
     <string name="clean_looking">正在查找可以清理的内容…</string>
     <string name="clean_nothing">没有可以清理的内容。</string>
@@ -373,4 +387,7 @@
     <string name="external_resize">拖动调整键盘宽度</string>
     <string name="external_pad_gestures">轻点单击\n长按后滑动拖移\n双指滑动滚屏\n双指轻点右击</string>
     <string name="external_controls">手机控制</string>
+
+    <string name="bar_capture_mouse">捕获鼠标</string>
+    <string name="mouse_capture_on">鼠标已由 Windows 捕获。触摸屏幕或点击任务栏菜单按钮打开 PocketNT 菜单，即可更改设置。</string>
 </resources>

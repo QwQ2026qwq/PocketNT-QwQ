@@ -46,6 +46,9 @@ struct Shared {
         std::atomic<uint32_t> peak[2];
     } level[2];                        // of everything that plays, and of the microphone
     std::atomic<uint32_t> silent;      // the sound process was waited for, and did not come
+    // What this phone turned out to need, in frames. Kept while Windows runs, so that nothing is late for the same reason twice.
+    std::atomic<uint32_t> cushion;     // more than usual between a program and the sound process
+    std::atomic<uint32_t> device;      // in the device's own buffer
     Stream streams[kStreams];
 };
 constexpr uint64_t kHeader = 16384;
@@ -68,6 +71,7 @@ constexpr uint32_t kStatus = code(7);  // Status out
 constexpr uint32_t kWait = code(8);    // until `position` (Status) is at least Request.value, or some time passed
 constexpr uint32_t kGain = code(9);    // Request.gain of the stream
 constexpr uint32_t kMaster = code(10); // Request.value: 1 sets the gain, 2 the mute (value2), 4: of the microphone; Master out
+constexpr uint32_t kAppVolume = code(11); // Request.value: 0 lists playback apps (AppLevel[] out), 1 sets gain[0] for pid=value2
 
 struct Request {
     uint64_t value;
@@ -78,11 +82,18 @@ struct Status {
     uint64_t written, read;  // frames
     uint32_t running, latency;
     float peak[2];
+    uint32_t cushion, reserved;
 };
 struct Master {
     float gain;
     uint32_t mute;
     float peak[2];
+};
+struct AppLevel {
+    uint32_t pid;
+    uint32_t running;
+    float gain;
+    float peak;
 };
 
 }  // namespace sound

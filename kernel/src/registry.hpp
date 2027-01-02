@@ -90,8 +90,11 @@ NTSTATUS reg_delete(RegNode& n);
 NTSTATUS reg_app_hive(const std::string& file, std::shared_ptr<RegNode>& out);
 // Whether a key is the root of the person's own registry, which is there from the start.
 bool reg_is_users(const RegNode& n);
+// Whether a key is the root of a program's own hive (\REGISTRY\A\<id>).
+bool reg_is_app_hive(const RegNode& n);
 NTSTATUS reg_rename(RegNode& n, const std::u16string& name);
 NTSTATUS reg_set_security(RegNode& n, const std::string& descriptor);
+void secure_new_key(RegNode& n, u64 sd);  // what a new key gets: of the descriptor that it is made with, if any, and of its parent (nt/security.cpp)
 
 const RegValue* reg_value(RegNode& n, const std::u16string& name);
 NTSTATUS reg_set_value(RegNode& n, const std::u16string& name, u32 type, const u8* data, size_t size);
@@ -99,6 +102,8 @@ NTSTATUS reg_delete_value(RegNode& n, const std::u16string& name);
 
 // Other devices than before (nt/devices.cpp): their keys change, where they were read already.
 void reg_devices_changed(const std::vector<struct ListedDevice>& before);
+// An adapter that came while Windows runs gets the keys that the others have from the start, with the name server.
+void reg_add_adapters();
 
 // A key that somebody wants to hear about (nt/keywatch.cpp).
 struct RegWatch {

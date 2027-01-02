@@ -55,12 +55,16 @@ u64 gdi_insert(std::shared_ptr<GdiObject> obj, bool stock) {
         i = t.free.back();
         t.free.pop_back();
     } else {
-        if (t.next >= kSessionCells) fatal("win32k: out of GDI handles");
+        if (t.next >= kSessionCells) {
+            static std::atomic<bool> told{false};
+            if (!told.exchange(true)) logf("[win32k] no more GDI handles for this program");
+            return 0;
+        }
         i = t.next++;
     }
     u64 c = cell(t, i);
     u8 reuse = static_cast<u8>(*gp<u8>(c + 0xd) + 1);
-    u16 upper = static_cast<u16>((reuse << 8) | obj->type | (stock ? 0x80 : 0));
+    u16 upper = static_cast<u16>((reuse << 8) | (obj->kind ? obj->kind : obj->type) | (stock ? 0x80 : 0));
     *gp<u64>(c + 0x00) = 0;
     *gp<u32>(c + 0x08) = static_cast<u32>(process().pid) & ~3u;
     *gp<u16>(c + 0x0c) = upper;
@@ -134,12 +138,28 @@ std::shared_ptr<Bitmap> screen() {
     return s;
 }
 
+static u8* shown_frame() {
+    static u8* const at = [] {
+        void* p = mmap(nullptr, kFrameSize, PROT_READ, MAP_SHARED, kFrameFd, 0);
+        return p == MAP_FAILED ? nullptr : static_cast<u8*>(p);
+    }();
+    return at;
+}
+u64 screen_frames() {
+    u8* const p = shown_frame();
+    return p ? reinterpret_cast<FrameHeader*>(p)->frames.load(std::memory_order_acquire) : 0;
+}
+const u32* screen_pixels() {
+    u8* const p = shown_frame();
+    return p ? reinterpret_cast<const u32*>(p + kFrameHeader) : screen()->bits();
+}
+
 Bitmap* shown_screen() {
     static Bitmap* b = []() -> Bitmap* {
-        void* p = mmap(nullptr, kFrameSize, PROT_READ, MAP_SHARED, kFrameFd, 0);
-        if (p == MAP_FAILED) return screen().get();
+        u8* const p = shown_frame();
+        if (!p) return screen().get();
         auto* m = new Bitmap;
-        m->external = reinterpret_cast<u32*>(static_cast<u8*>(p) + kFrameHeader);
+        m->external = reinterpret_cast<u32*>(p + kFrameHeader);
         return m;
     }();
     // What was drawn before is on it, if the host is not too busy.
@@ -241,7 +261,7 @@ void make_stock_objects(Table& t) {
     auto bm = std::make_shared<Bitmap>();           // the 1x1 monochrome bitmap of a new memory DC
     bm->width = bm->height = 1;
     bm->bpp = 1;
-    bm->pixels.assign(1, 0);
+    bm->pixels = Pixels(1);
     put(21, bm);
     fill_server_brushes(server_info(), [&](u32 color) {
         t.mu.unlock();
@@ -253,7 +273,8 @@ void make_stock_objects(Table& t) {
     auto check = std::make_shared<Bitmap>();
     check->width = check->height = 8;
     check->bpp = 1;
-    for (int i = 0; i < 64; ++i) check->pixels.push_back((i + i / 8) & 1 ? 0xFFFFFF : 0);
+    check->pixels = Pixels(64);
+    for (int i = 0; i < 64; ++i) check->pixels[i] = (i + i / 8) & 1 ? 0xFFFFFF : 0;
     auto gray = new_brush(3, 0);
     gray->pattern = check;
     t.mu.unlock();
@@ -274,6 +295,9 @@ void gdi_connect() {
     make_stock_objects(t);
     for (u32 i = 0; i < 22; ++i) *gp<u64>(base + 0x1800b0 + 8 * i) = stock_object(i);  // GetStockObject's table
     *gp<u32>(base + 0x180094) = 1;              // the language pack: gdi32 shapes text itself (Uniscribe)
+    // How often the display has changed (GdiEntry13). It is never 0 on Windows, and DXGI asks for the refresh rate only where it differs from its
+    // own 0: without it, a program that wants a picture's statistics divides by zero.
+    *gp<u32>(base + 0x180090) = 1;
     *gp<u64>(process().peb + 0xF8) = base;      // PEB->GdiSharedHandleTable
     PN_INFO("[gdi] handle table at %llx", (unsigned long long)base);
 }
@@ -299,7 +323,7 @@ NTSYS(NtGdiCreateBitmap) {
     b->height = h;
     b->planes = static_cast<u16>(planes);
     b->bpp = static_cast<u16>(bpp * planes);
-    b->pixels.assign(size_t(w) * h, 0);
+    b->pixels = Pixels(size_t(w) * h);
     if (u64 bits = c.arg(4)) {  // rows of the given format, each padded to 16 bits
         u32 stride = ((u32(w) * b->bpp + 15) / 16) * 2;
         for (i32 y = 0; y < h; ++y) {
@@ -335,6 +359,7 @@ NTSYS(NtGdiHfontCreate) {
     f->underline = *gp<u8>(lf + 0x15);
     f->strikeout = *gp<u8>(lf + 0x16);
     f->charset = *gp<u8>(lf + 0x17);
+    f->quality = *gp<u8>(lf + 0x1a);
     const char16_t* face = gp<char16_t>(lf + 0x1c);
     size_t n = 0;
     while (n < 32 && face[n]) ++n;

@@ -232,10 +232,15 @@ struct Tracker {
                 p.fill(Rect{cx - dp(1), cy - dp(3), cx + dp(3), cy + dp(3)}, ink, view);
                 p.fill(Rect{cx - dp(2), cy - dp(2), cx + dp(4), cy + dp(2)}, ink, view);
             } else if (!intersect(r, view).empty() && r.top >= view.top && r.bottom <= view.bottom) {
+                // The mark is the same either way; only where it sits follows the layout.
+                const bool flipped = p.flip;
+                p.flip = false;
+                if (flipped) cx = p.axis - 1 - cx;
                 for (i32 k = 0; k < dp(2); ++k) {
                     p.line(cx - dp(4), cy + k, cx - dp(1), cy + dp(3) + k, ink);
                     p.line(cx - dp(1), cy + dp(3) + k, cx + dp(5), cy - dp(3) + k, ink);
                 }
+                p.flip = flipped;
             }
         } else if (auto b = picture_of(y)) {
             i32 bx = middle - b->width / 2, by = (r.top + r.bottom - b->height) / 2;
@@ -708,6 +713,14 @@ void deliver(Tracker& t, u64 root) {
 }
 
 }  // namespace
+
+bool menu_ground(Painter& p, const Menu& m, const Rect& r, u32& ink, u32& gray, u32& hot) {
+    if (!brush_of(m)) return false;
+    const Look& look = look_of(m, false);
+    paint_back(p, m, look, r);
+    ink = look.ink, gray = look.gray, hot = look.hot;
+    return true;
+}
 
 u64 track_popup(Call& c, u64 hmenu, u32 flags, i32 x, i32 y, Window* owner, const Rect* exclude) {
     if (!menu_of(hmenu) || !owner) return 0;

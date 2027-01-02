@@ -226,10 +226,23 @@ static void make_changes(u8* image, u64 size, const std::vector<ImageInfo::Chang
     }
 }
 
+// A file that begins as a program and is none for Windows NT. Windows tells those for 16-bit Windows from all others, which it takes
+// for programs for MS-DOS: CreateProcess has another answer for each, and on x64 looks for a newer program in place of the first kind.
+static NTSTATUS old_program(int fd, const u8* hdr, ssize_t n) {
+    u8 ne[0x40];
+    const u32 lfanew = n >= 0x40 ? rd<u32>(hdr + 0x3C) : 0;
+    const ssize_t got = lfanew ? pread(fd, ne, sizeof ne, lfanew) : 0;
+    if (got >= 4 && rd<u32>(ne) == 0x4550) return st::INVALID_IMAGE_FORMAT;  // for Windows NT, and cut short
+    const bool windows = got == sizeof ne && ne[0] == 'N' && ne[1] == 'E' && ne[0x36] == 2;  // ne_exetyp: Windows
+    return windows ? st::INVALID_IMAGE_WIN_16 : st::INVALID_IMAGE_PROTECT;
+}
+
 static NTSTATUS parse_headers(int fd, const u8* hdr, ssize_t n, ImageInfo& out, u32& config_rva) {
-    if (n < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z') return 0xC000012F;  // STATUS_INVALID_IMAGE_NOT_MZ: a script, say
+    if (n <= 0) return st::INVALID_FILE_FOR_SECTION;  // an empty file
+    if (n < 2 || hdr[0] != 'M' || hdr[1] != 'Z') return st::INVALID_IMAGE_NOT_MZ;  // a script, say
+    if (n < 0x40) return st::INVALID_IMAGE_PROTECT;
     u32 lfanew = rd<u32>(hdr + 0x3C);
-    if (lfanew + 0x18 + 0x70 > static_cast<u32>(n) || rd<u32>(hdr + lfanew) != 0x4550) return st::INVALID_IMAGE_FORMAT;
+    if (lfanew + 0x18 + 0x70 > static_cast<u32>(n) || rd<u32>(hdr + lfanew) != 0x4550) return old_program(fd, hdr, n);
     const u8* fh = hdr + lfanew + 4;
     const u8* oh = fh + 20;
     out.machine = rd<u16>(fh + 0);
@@ -280,6 +293,7 @@ static NTSTATUS parse_headers(int fd, const u8* hdr, ssize_t n, ImageInfo& out, 
         out.sections.push_back(s);
     }
     out.wide = wide;
+    if (u32 flags = 0; dir(14) && read_rva(fd, out, dir(14) + 16, &flags, 4)) out.il_alone = flags & 1;  // COMIMAGE_FLAGS_ILONLY
     if (!wide) {
         // Only .NET code that is not for 32-bit processes alone: COMIMAGE_FLAGS_ILONLY 1, 32BITREQUIRED 2,
         // which together with 32BITPREFERRED 0x20000 holds for programs, not for libraries.
@@ -362,9 +376,39 @@ static void write_base(u8* image, const ImageInfo& img, u64 base) {
 }
 
 #ifndef __x86_64__
+// In what x64 programs load, the metadata that the load configuration leads to tells of the ARM64 code. 0: there is none, as in
+// the programs themselves.
+static u64 ec_metadata(const u8* image, const ImageInfo& img) {
+    auto inside = [&](u64 at, u64 n) { return at && at + n <= img.size_of_image; };
+    const u64 config = img.config_rva;
+    if (img.machine != IMAGE_FILE_MACHINE_AMD64 || !inside(config, 0xD0) || rd<u32>(image + config) < 0xD0) return 0;
+    const u64 metadata = rd<u64>(image + config + 0xC8) - img.image_base;
+    return inside(metadata, 0x48) ? metadata : 0;
+}
+
+// Where ARM64 code is, start and size. x64 code is left out, and what a packed program has in its place: four bytes of that
+// can look like any instruction.
+static std::vector<std::pair<u32, u32>> arm64_ranges(const u8* image, const ImageInfo& img) {
+    std::vector<std::pair<u32, u32>> out;
+    auto add = [&](u32 at, u32 bytes) {
+        if (at < img.size_of_image) out.emplace_back(at, std::min(bytes, img.size_of_image - at));
+    };
+    if (img.machine != IMAGE_FILE_MACHINE_AMD64) {
+        for (auto& sc : img.sections)
+            if (runs_code(sc)) add(sc.va, std::max(sc.vsize, sc.raw_size));
+    } else if (const u64 metadata = ec_metadata(image, img)) {
+        const u32 map = rd<u32>(image + metadata + 4), count = rd<u32>(image + metadata + 8);
+        if (map && map + u64{count} * 8 <= img.size_of_image)
+            for (u32 i = 0; i < count; ++i)
+                if (const u32 at = rd<u32>(image + map + 8 * i); (at & 3) <= 1)  // ARM64 and ARM64EC; 2 is x64
+                    add(at & ~3u, rd<u32>(image + map + 8 * i + 4));
+    }
+    return out;
+}
+
 // The functions of ARM64 code, start and size, as the image's own tables name them: between them there is data that looks
 // like any instruction. In what x64 programs load, the exception directory is for x64 code, and that of ARM64EC is in the
-// metadata the load configuration leads to.
+// metadata.
 struct Arm64Code {
     std::vector<std::pair<u32, u32>> functions;
     std::vector<u32> starts;  // what is exported and what pointers lead to
@@ -372,23 +416,12 @@ struct Arm64Code {
 static Arm64Code arm64_code(const u8* image, const ImageInfo& img) {
     u32 rva = img.functions_rva, bytes = img.functions_size;
     auto inside = [&](u64 at, u64 n) { return at && at + n <= img.size_of_image; };
-    std::vector<std::pair<u32, u32>> ranges;  // of code
-    if (img.machine != IMAGE_FILE_MACHINE_AMD64) {
-        for (auto& sc : img.sections)
-            if (runs_code(sc)) ranges.emplace_back(sc.va, sc.vsize);
-    } else {
-        rva = bytes = 0;
-        const u64 config = img.config_rva;
-        if (!inside(config, 0xD0) || rd<u32>(image + config) < 0xD0) return {};
-        const u64 metadata = rd<u64>(image + config + 0xC8) - img.image_base;
-        if (!inside(metadata, 0x48)) return {};
-        const u32 map = rd<u32>(image + metadata + 4), count = rd<u32>(image + metadata + 8);
-        if (inside(map, u64{count} * 8))
-            for (u32 i = 0; i < count; ++i)
-                if (const u32 at = rd<u32>(image + map + 8 * i); (at & 3) <= 1)  // ARM64 and ARM64EC; 2 is x64
-                    ranges.emplace_back(at & ~3u, rd<u32>(image + map + 8 * i + 4));
+    if (img.machine == IMAGE_FILE_MACHINE_AMD64) {
+        const u64 metadata = ec_metadata(image, img);
+        if (!metadata) return {};
         rva = rd<u32>(image + metadata + 0x40), bytes = rd<u32>(image + metadata + 0x44);
     }
+    const auto ranges = arm64_ranges(image, img);
     Arm64Code out;
     if (!inside(rva, bytes)) return out;
     for (u32 i = 0; i + 8 <= bytes; i += 8) {
@@ -444,7 +477,8 @@ static bool lay_out(const Section& sec, u8* image, std::vector<u32>& pieces) {
     const ImageInfo& img = sec.img;
     if (!full_pread(sec.fd, image, std::min<u32>(img.size_of_headers, img.file_size), 0)) return false;
     for (auto& sc : img.sections) {
-        u32 raw = std::min<u32>(sc.raw_size, sc.vsize ? static_cast<u32>(align_up(sc.vsize, 0x200)) : sc.raw_size);
+        // What the file has behind the section's size, up to the end of its page, is in memory, too: translations of games keep texts there.
+        u32 raw = std::min<u32>(sc.raw_size, sc.vsize ? static_cast<u32>(align_up(sc.vsize, kPage)) : sc.raw_size);
         raw = std::min<u32>(raw, img.size_of_image - std::min(sc.va, img.size_of_image));
         if (raw && sc.raw_off && !full_pread(sec.fd, image + sc.va, raw, sc.raw_off)) return false;
     }
@@ -453,11 +487,9 @@ static bool lay_out(const Section& sec, u8* image, std::vector<u32>& pieces) {
     if (img.wide && upcase(sec.nt_path).ends_with(u"\\NTDLL.DLL")) keep_from_linux(image, img);
 #else
     if ((on_linux() || counter_silent()) && img.wide)
-        for (auto& sc : img.sections) {
-            if (!runs_code(sc) || sc.va >= img.size_of_image) continue;
-            const u32 bytes = std::min(std::max(sc.vsize, sc.raw_size), img.size_of_image - sc.va);
-            if (on_linux()) linux_replace_counters(image + sc.va, bytes);
-            if (counter_silent()) replace_frequency_reads(image + sc.va, bytes);
+        for (auto [at, bytes] : arm64_ranges(image, img)) {
+            if (on_linux()) linux_replace_counters(image + at, bytes);
+            if (counter_silent()) replace_frequency_reads(image + at, bytes);
         }
     if (no_atomics() && img.wide) {
         const auto code = arm64_code(image, img);
@@ -482,12 +514,12 @@ static void pieces_ready(u64 at, const ImageInfo& img, u64 bytes) {
     pieces_mapped(start, bytes);
 }
 
-static void protect_section(u64 at, const ImageInfo& img, const ImageInfo::Sec& sc, u32 prot) {
+static void protect_section(u64 at, const ImageInfo& img, const ImageInfo::Sec& sc, u32 prot, bool image_cow = false) {
     u64 sb = at + align_down(sc.va, kPage);
     u64 ss = align_up(at + sc.va + std::max(sc.vsize, sc.raw_size), kPage) - sb;
     u32 old;
     if (sb + ss > at + img.size_of_image) ss = at + img.size_of_image - sb;
-    if (sb < at + img.size_of_image && ss) AddressSpace::get().protect(sb, ss, prot, old);
+    if (sb < at + img.size_of_image && ss) AddressSpace::get().protect(sb, ss, prot, old, image_cow);
 }
 
 // ---- images that processes share ----
@@ -521,8 +553,8 @@ bool origin_of(int fd, const std::string& path, Origin& o) {
     if (fstat(fd, &sb) != 0) return false;
     std::memset(&o, 0, sizeof o);
     std::memcpy(o.magic, no_atomics() ? kOriginMagicPieces : kOriginMagic, 8);
-    if (counter_silent()) o.magic[6] = 'F';  // without reads of the counter's frequency
-    if (on_linux()) o.magic[7] = '2';  // without reads of the cycle counter
+    if (counter_silent()) o.magic[6] = 'G';  // without reads of the counter's frequency
+    if (on_linux()) o.magic[7] = '3';  // without reads of the cycle counter
     o.device = sb.st_dev, o.inode = sb.st_ino, o.size = static_cast<u64>(sb.st_size);
     o.changed_s = sb.st_ctim.tv_sec, o.changed_ns = sb.st_ctim.tv_nsec;
     o.path_len = static_cast<u32>(path.size());
@@ -560,11 +592,19 @@ u64 new_base(u64 size) {
     return next;
 }
 
+// The size that the copy is known by. Copies made before 0.6.5 lack what is behind a section's size in its last page (lay_out): where there
+// is such a thing, the size is another one, and the copy is made anew.
+u32 size_in_origin(const ImageInfo& img) {
+    for (auto& s : img.sections)
+        if (s.vsize && s.raw_size > align_up(s.vsize, 0x200) && align_up(s.vsize, 0x200) % kPage) return img.size_of_image ^ 1;
+    return img.size_of_image;
+}
+
 int make_shared_image(const Section& sec, const std::string& name, Origin& o) {
     const ImageInfo& img = sec.img;
     const u64 size = align_up(img.size_of_image, kPage);
     const bool moves = img.reloc_rva && img.reloc_size;
-    o.image_size = img.size_of_image;
+    o.image_size = size_in_origin(img);
     void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED) return -1;
     auto* image = static_cast<u8*>(p);
@@ -620,7 +660,7 @@ int shared_image(const Section& sec, Origin& o) {
         struct stat sb;
         if (fstat(fd, &sb) == 0 && sb.st_size >= static_cast<off_t>(align_up(sec.img.size_of_image, kPage) + kPage) &&
             pread(fd, &there, sizeof there, sb.st_size - static_cast<off_t>(kPage)) == sizeof there &&
-            there.path_len <= kPage - sizeof there && same_origin(o, there) && there.image_size == sec.img.size_of_image) {
+            there.path_len <= kPage - sizeof there && same_origin(o, there) && there.image_size == size_in_origin(sec.img)) {
             std::string from(there.path_len, '\0');
             if (pread(fd, from.data(), from.size(), sb.st_size - static_cast<off_t>(kPage) + sizeof there) ==
                     static_cast<ssize_t>(from.size()) && from == sec.host_path) {
@@ -647,7 +687,9 @@ NTSTATUS map_shared_image(const std::shared_ptr<Section>& sec, int fd, u64 made_
                      : as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READONLY, fd, 0, false, sec, 0, 0, behind);
     if (!nt_success(s)) {
         if (base) return s;
-        if (!img.reloc_rva && !(img.dll_characteristics & 0x40)) return st::CONFLICTING_ADDRESSES;
+        // What cannot be relocated can be nowhere else, but for .NET code alone, which has nothing to relocate: the runtime of
+        // .NET 2.0 for x64 maps its mscorlib.dll, which is such a file, a second time while the first is there.
+        if (!img.reloc_rva && !(img.dll_characteristics & 0x40) && !img.il_alone) return st::CONFLICTING_ADDRESSES;
         at = 0;
         s = as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READONLY, fd, 0, false, sec, below, 0, behind);
         if (!nt_success(s)) return s;
@@ -779,7 +821,7 @@ static NTSTATUS map_image_impl(const std::shared_ptr<Section>& sec, u64& base, u
                      : as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READWRITE, -1, 0, false, sec, 0, 0, behind);
     if (!nt_success(s)) {
         if (base) return s;  // caller asked for a fixed address
-        if (!img.reloc_rva && !(img.dll_characteristics & 0x40)) return st::CONFLICTING_ADDRESSES;
+        if (!img.reloc_rva && !(img.dll_characteristics & 0x40) && !img.il_alone) return st::CONFLICTING_ADDRESSES;
         at = 0;
         s = as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READWRITE, -1, 0, false, sec, img.x86() ? 0x7FFFFFFF : img.wide ? below : 0xFFFFFFFF, 0, behind);
         if (!nt_success(s)) return s;
@@ -799,7 +841,13 @@ static NTSTATUS map_image_impl(const std::shared_ptr<Section>& sec, u64& base, u
     u64 hb = at, hs = align_up(img.size_of_headers, kPage);
     u32 old;
     as.protect(hb, hs, PAGE_READONLY, old);
-    for (auto& sc : img.sections) protect_section(at, img, sc, section_protection(sc.chars));
+    for (auto& sc : img.sections) {
+        u32 prot = section_protection(sc.chars);
+        // These image pages are already private on the host. Keep the Windows
+        // copy-on-write protection until the guest actually writes a page.
+        const bool image_cow = img.x86() && prot == PAGE_WRITECOPY && !(sc.chars & 0x10000000 /* IMAGE_SCN_MEM_SHARED */);
+        protect_section(at, img, sc, prot, image_cow);
+    }
     base = at;
     if (ec_view()) ec_mark_image(at);
     return st::SUCCESS;
@@ -807,6 +855,7 @@ static NTSTATUS map_image_impl(const std::shared_ptr<Section>& sec, u64& base, u
 
 // Where the filter does not see every system call, those in Windows' DLLs become an instruction that always faults.
 static void replace_calls(const Section& sec, u64 base) {
+    if (sec.img.x86()) return;  // the DLLs for 32-bit programs have the same names, and other code
     const std::string& path = sec.host_path;
     const size_t slash = path.rfind('/');
     const char* name = path.c_str() + (slash == std::string::npos ? 0 : slash + 1);

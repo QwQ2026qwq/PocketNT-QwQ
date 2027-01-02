@@ -127,8 +127,9 @@ void raw_pad_came(int i, bool there) {
     for (Window* w = desktop()->first_child(); w; w = w->next())
         post_message(w, 0x219 /*WM_DEVICECHANGE*/, 7 /*DBT_DEVNODES_CHANGED*/, 0);
 }
-void raw_gone(u32 tid) {
-    std::erase_if(input_state().raw, [&](auto& r) { return r.tid == tid; });
+// Registration belongs to the process, even if a temporary initialization thread made it.
+void raw_gone(u32 pid) {
+    std::erase_if(input_state().raw, [&](auto& r) { return r.pid == pid; });
 }
 
 // NtUserRegisterRawInputDevices(RAWINPUTDEVICE {usage page:16, usage:16, flags, hwnd}*, count, size of one)
@@ -239,7 +240,7 @@ NTSYS(NtUserGetRawInputDeviceInfo) {
         std::memset(p, 0, 32);
         p[0] = 32;
         if (pad >= 0) p[1] = 2, p[2] = 0x045E, p[3] = 0x028E, p[4] = 0x0114, p[5] = 5 << 16 | 1;  // type, vendor, product, version, a gamepad
-        else if (h == kMouse) p[2] = 2, p[3] = 3, p[4] = 100, p[5] = 1;  // id, buttons, times a second, a wheel that goes sideways
+        else if (h == kMouse) p[2] = 2, p[3] = 5, p[4] = 100, p[5] = 1;  // id, buttons, times a second, a wheel that goes sideways
         else p[1] = 1, p[2] = 4, p[3] = 0, p[4] = 1, p[5] = 12, p[6] = 3, p[7] = 101;  // type, subtype, mode, function keys, lights, keys
         return 32;
     }

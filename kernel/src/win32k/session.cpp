@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "../../../driver/common/camera.hpp"
 #include "../../../driver/common/sound.hpp"
 #include "../counter.hpp"
 #include "../log.hpp"
@@ -46,6 +47,7 @@ struct Root {
     u64 id;
     u64 bump;
     Counter counter;
+    std::atomic<u32> processors;  // what the first process found, for all of them
     u64 bins[kBins];  // free blocks by size class, linked through their first word
     u64 slots[SLOT_COUNT];
 };
@@ -419,6 +421,7 @@ static void place_session() {
         g_session_base = at;
         if (try_map_session()) return;
         why = errno;
+        fprintf(stderr, "no session at %llx: %s\n", static_cast<unsigned long long>(at), strerror(why));
         say_whats_there();
     }
     fatal("cannot map the session: %s", strerror(why));
@@ -454,6 +457,9 @@ void session_init(int w, int h, const std::string& socket, const std::vector<std
     fd = static_cast<int>(syscall(SYS_memfd_create, "pocketnt-sound", 0));
     if (fd < 0 || ftruncate(fd, static_cast<off_t>(sound::kSize)) != 0) fatal("memfd: %s", strerror(errno));
     keep_as(fd, kSoundFd);
+    fd = static_cast<int>(syscall(SYS_memfd_create, "pocketnt-camera", 0));
+    if (fd < 0 || ftruncate(fd, static_cast<off_t>(camera::kSize)) != 0) fatal("memfd: %s", strerror(errno));
+    keep_as(fd, kCameraFd);
     fd = static_cast<int>(syscall(SYS_memfd_create, "pocketnt-time", 0));
     if (fd < 0 || ftruncate(fd, kPage) != 0) fatal("memfd: %s", strerror(errno));
     keep_as(fd, kTimeFd);
@@ -496,6 +502,12 @@ void session_init(int w, int h, const std::string& socket, const std::vector<std
     }
     // Serving: this process is the host, and programs are started from it.
     host_main(pfd[0], pfd[1], w, h, socket, kernel_args);
+}
+
+u32 session_processors(u32 found) {
+    u32 none = 0;
+    std::atomic<u32>& all = root()->processors;
+    return all.compare_exchange_strong(none, found) ? found : none;
 }
 
 void session_register() {

@@ -1,6 +1,7 @@
 // Device-independent bitmaps: DIB sections, conversion to and from them; pattern brushes and
 // pens; and the blits that are not plain raster operations.
 #include <cstring>
+#include <utility>
 
 #include <unistd.h>
 
@@ -87,7 +88,9 @@ u32 channel(u32 v, u32 mask) {
     int low = __builtin_ctz(mask), bits = 32 - __builtin_clz(mask) - low;
     v = (v & mask) >> low;
     if (bits >= 8) return v >> (bits - 8) & 0xFF;
-    return v * 255 / ((1u << bits) - 1);
+    u32 out = v << (8 - bits);  // the bits from the top again in the place of those that there are not, as Windows reads them
+    for (int n = bits; n < 8; n *= 2) out |= out >> n;
+    return out;
 }
 u32 to_channel(u32 v, u32 mask) {
     if (!mask) return 0;
@@ -250,7 +253,7 @@ std::shared_ptr<Bitmap> decode(const Dib& d, u64 bits, i32 rows, u32 bytes) {
     b->width = d.width;
     b->height = rows;
     b->bpp = static_cast<u16>(d.bpp);
-    b->pixels.assign(size_t(d.width) * rows, 0);
+    b->pixels = Pixels(size_t(d.width) * rows);
     if (!bits) return b;
     if (d.compression == 1 || d.compression == 2) {
         std::vector<u8> raw = unpack_rle(d, gp<u8>(bits), bytes ? bytes : ~0u);
@@ -284,8 +287,19 @@ void Bitmap::load() {
 }
 
 void Bitmap::store(i32 top, i32 bottom) {
-    for (i32 y = std::max(top, 0); y < std::min(bottom, height); ++y)
+    std::vector<u16> old(keeps ? size_t(width) : 0);
+    std::vector<u8> before(bpp == 8 ? size_t(width) : 0);
+    for (i32 y = std::max(top, 0); y < std::min(bottom, height); ++y) {
+        u16* row = reinterpret_cast<u16*>(dib_row(y));
+        if (keeps) std::memcpy(old.data(), row, old.size() * 2);
+        if (bpp == 8) std::memcpy(before.data(), row, before.size());
         write_row(dib_row(y), width, bpp, colors, masks, pixels.data() + size_t(y) * width);
+        for (size_t x = 0; x < old.size(); ++x)
+            if (row[x] == (old[x] & 0x7FFF)) row[x] = old[x];
+        // Of two places in the table with one colour, a pixel that was not drawn on keeps its own.
+        for (i32 x = 0; x < i32(before.size()); ++x)
+            if (const u8 was = before[x], is = dib_row(y)[x]; was != is && was < colors.size() && is < colors.size() && colors[was] == colors[is]) dib_row(y)[x] = was;
+    }
 }
 
 namespace {
@@ -314,7 +328,7 @@ std::shared_ptr<Bitmap> dib_like(const Bitmap& from, i32 width, i32 height) {
     std::memcpy(b->masks, from.masks, sizeof b->masks);
     b->compression = from.compression;
     b->shadow = from.shadow;
-    if (b->shadow) b->pixels.assign(size_t(width) * height, 0);
+    if (b->shadow) b->pixels = Pixels(size_t(width) * height);
     return b;
 }
 
@@ -350,7 +364,7 @@ NTSYS(NtGdiCreateDIBSection) {
     b->compression = d.compression;
     std::memcpy(b->per_meter, d.per_meter, sizeof b->per_meter);
     b->shadow = !(d.bpp == 32 && d.masks[0] == 0xFF0000 && d.masks[1] == 0xFF00 && d.masks[2] == 0xFF);
-    if (b->shadow) b->pixels.assign(size_t(d.width) * d.height, 0);
+    if (b->shadow) b->pixels = Pixels(size_t(d.width) * d.height);
     if (u64 out = c.arg(8)) *gp<u64>(out) = base;
     return gdi_insert(b);
 }
@@ -397,7 +411,7 @@ void session_dib(u64 h) {
     std::memcpy(b->masks, d.masks, sizeof b->masks);
     b->compression = d.compression;
     b->shadow = !(d.bpp == 32 && d.masks[0] == 0xFF0000 && d.masks[1] == 0xFF00 && d.masks[2] == 0xFF);
-    if (b->shadow) b->pixels.assign(size_t(d.width) * d.height, 0);
+    if (b->shadow) b->pixels = Pixels(size_t(d.width) * d.height);
     busy = true;
     gdi_adopt(b, d.handle);
     busy = false;
@@ -463,7 +477,7 @@ NTSYS(NtGdiCreateDIBitmapInternal) {
         b = std::make_shared<Bitmap>();
         b->width = w;
         b->height = h;
-        b->pixels.assign(size_t(w) * h, 0);
+        b->pixels = Pixels(size_t(w) * h);
     }
     b->bpp = 32;
     return gdi_insert(b);
@@ -680,7 +694,7 @@ static u64 pattern_brush(std::shared_ptr<Bitmap> from) {
     p->width = from->width;
     p->height = from->height;
     p->bpp = from->bpp;
-    p->pixels.resize(size_t(p->width) * p->height);
+    p->pixels = Pixels(size_t(p->width) * p->height);
     for (i32 y = 0; y < p->height; ++y) std::memcpy(p->pixels.data() + size_t(y) * p->width, from->row(y), size_t(p->width) * 4);
     auto b = std::make_shared<Brush>();
     b->style = 3;

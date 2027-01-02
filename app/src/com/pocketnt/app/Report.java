@@ -189,6 +189,10 @@ final class Report {
             if (to == null) throw new IOException(FOLDER);
             Writer out = new BufferedWriter(new OutputStreamWriter(to, StandardCharsets.UTF_8));
             out.write(report);
+            if (kernel.crashes().isFile()) {
+                out.write("\n\n======== Programs that ended by a mistake ========\n");
+                copy(new FileInputStream(kernel.crashes()), kernel.crashes().length(), out);
+            }
             for (int i = 0; i < Kernel.LOGS; i++) {
                 if (!kernel.log(i).isFile()) continue;
                 out.write("\n\n======== Windows, " + (i == 0 ? "the last start" : "started " + i + " before that") + " ========\n");
@@ -267,13 +271,17 @@ final class Report {
         line(b, "Screen", m.widthPixels + " x " + m.heightPixels + ", " + m.densityDpi + " dpi");
         line(b, "Windows", !kernel.installed() ? "not installed" : prefs.getString("windows version", "version not noted") + ", "
                 + prefs.getString("windows language", "?")
-                + (kernel.hasDriveD() ? ", with drive D:" : ""));
+                + (kernel.hasDriveD() ? ", with drive " + String.join(":, ", kernel.drives().keySet()) + ":" : ""));
         String setup = prefs.getString("setup story", "");
         if (!setup.isEmpty() && !setup.equals("done")) line(b, "Setup", setup);
         line(b, "Session", kernel.story());
         b.append("\nGraphics\n").append(Gpu.text()).append('\n');
         String ends = ends(a);
         if (!ends.isEmpty()) b.append("\nThe app ended before\n").append(ends);
+        String crashes = end(kernel.crashes(), 12000);
+        if (!crashes.isEmpty()) b.append("\nPrograms that ended by a mistake, the newest last\n").append(crashes);
+        String before = end(kernel.log(1), 3000);
+        if (!before.isEmpty()) b.append("\nThe end of the log before this one\n").append(memory(kernel.log(1))).append(before);
         String log = log(kernel.log());
         if (!log.isEmpty()) b.append("\nLog\n").append(log);
         return clean(b.toString().trim());
@@ -297,6 +305,35 @@ final class Report {
             // it never crashed
         }
         return b.toString();
+    }
+
+    /** The last lines of a file, as many as fit in. */
+    static String end(File f, int most) {
+        try (RandomAccessFile in = new RandomAccessFile(f, "r")) {
+            long size = in.length();
+            if (size == 0) return "";
+            byte[] b = readBytes(in, Math.max(0, size - most), (int) Math.min(size, most));
+            int from = size > most ? firstNewline(b) + 1 : 0;
+            String s = new String(b, from, b.length - from, StandardCharsets.UTF_8);
+            return s.endsWith("\n") ? s : s + "\n";
+        } catch (IOException e) {
+            return "";  // there is none
+        }
+    }
+
+    /** How memory went down in that session: the last few lines about it. */
+    private static String memory(File f) {
+        java.util.ArrayDeque<String> last = new java.util.ArrayDeque<>();
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
+            for (String line; (line = in.readLine()) != null; ) {
+                if (!line.contains("[memory]")) continue;
+                last.add(line + "\n");
+                if (last.size() > 8) last.remove();
+            }
+        } catch (IOException e) {
+            return "";
+        }
+        return String.join("", last);
     }
 
     private static String log(File f) {
@@ -377,7 +414,7 @@ final class Report {
     /** Whether a line in the skipped middle should be kept in a report. */
     static boolean isKeyLine(String line) {
         if (line.isEmpty()) return false;
-        if (line.contains("[exception]") || line.contains("[crash]") || line.contains("[fastfail]")
+        if (line.contains("[exception]") || line.contains("[memory]") || line.contains("[crash]") || line.contains("[fastfail]")
                 || line.contains("[hard error]") || line.contains("[display]")
                 || line.contains("terminating with") || line.contains("[gpu]")
                 || line.contains("[log] detail limit reached")
@@ -456,8 +493,8 @@ final class Report {
     private static final Pattern WEB = Pattern.compile("(?i)(https?|ftp)://[^\\s\"'<>]*"),
             MAIL = Pattern.compile("[\\w.+-]+@[\\w-]+\\.[\\w.-]+"),
             OWN = Pattern.compile("(?i)(Users[\\\\/]+user[\\\\/]+(?:Desktop|Documents|Downloads|Pictures|Music|Videos))[\\\\/]" + REST),
-            DRIVE = Pattern.compile("(?i)\\bD:[\\\\/]" + REST),
-            STORAGE = Pattern.compile("(/storage/emulated/\\d+|/sdcard)/" + REST);
+            DRIVE = Pattern.compile("(?i)\\b([DF-H]):[\\\\/]" + REST),
+            STORAGE = Pattern.compile("(/storage/emulated/\\d+|/storage/[\\w-]+|/sdcard)/" + REST);
 
     /** Without the names of the user's files, web addresses and mail addresses. A log has a hundred thousand lines, and most have none. */
     static String clean(String s) {
@@ -465,7 +502,7 @@ final class Report {
         if (s.indexOf('@') >= 0) s = MAIL.matcher(s).replaceAll("...@...");
         if (s.indexOf(':') >= 0 || s.indexOf('\\') >= 0 || s.indexOf('/') >= 0) {
             if (has(s, "user")) s = OWN.matcher(s).replaceAll("$1/...");
-            if (has(s, "d:")) s = DRIVE.matcher(s).replaceAll("D:/...");
+            if (has(s, "d:") || has(s, "f:") || has(s, "g:") || has(s, "h:")) s = DRIVE.matcher(s).replaceAll("$1:/...");
             if (s.contains("/storage/") || s.contains("/sdcard")) s = STORAGE.matcher(s).replaceAll("$1/...");
         }
         return s;

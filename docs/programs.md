@@ -52,6 +52,10 @@ takes the version it knows. Nothing installed this way updates itself: install i
 | [mGBA](https://mgba.io/) | 0.11.0 | the 64-bit archive, from 0.3.0 on. Tried with a small program of our own, not with a game |
 | [DOSBox-X](https://dosbox-x.com/) | 2026.12.01 | the ARM64 zip. It asks for a folder first |
 | [Godot](https://godotengine.org/) | 4.8 | the ARM64 zip. Its project manager was tried |
+| [Blender](https://www.blender.org/) | 4.5.18 LTS | the ARM64 zip, from 0.6.0 on. Its scene can be seen and turned on the GPU, in the solid view and on a Pixel 10 Pro in the material preview. Rendering a picture was **not tried** |
+| [OBS Studio](https://obsproject.com/) | 33.1.0 | the ARM64 zip, from 0.6.0 on. Its window opens. Recording was **not tried** |
+| [PPSSPP](https://www.ppsspp.org/) | 2.0.2 | the ARM64 zip, from 0.6.0 on. Its menu opens. No game was tried |
+| [Audacity](https://www.audacityteam.org/) | 4.0.2 | the ARM64 7z. Its window opens |
 | [Zen](https://zen-browser.app/) | 1.28b | the ARM64 installer, as for Firefox: see [below](#installers) |
 | [PicView](https://picview.org/) | 5.3.1 | the ARM64 zip. Its window opens, **but the picture stays gray** |
 | [Google Chrome](https://www.google.com/chrome/) | the newest | *Get programs* in the menu, with one tap, or Chrome's own installer |
@@ -63,6 +67,13 @@ takes the version it knows. Nothing installed this way updates itself: install i
 Windows' licence service does not run in PocketNT. So Office installs, but documents open only in Microsoft's
 [viewer mode](https://learn.microsoft.com/en-us/microsoft-365-apps/licensing-activation/overview-viewer-mode), to read and print. Only
 Microsoft 365 Apps for enterprise has that mode, not Office Home, Family or 2024; the file below installs it. It needs about 10 GB of free space.
+
+Since 0.6.5 the sign-in to a Microsoft account works in Word, but it does not unlock editing with a personal or family subscription (tried on 2027-01-01):
+Microsoft 365 Apps for enterprise answers that the subscription is not for it, and the setup of Microsoft 365 for the home stops near its end with the
+error 30015-11, as it needs the licence service. Its Word can be opened after that, but not used: with *shared computer activation* it says "The products we found in your
+account cannot be used to activate Office in shared computer scenarios", and without it "Unlicensed Product" and an error that it offers to repair. So this is not about the account or
+about how many computers the subscription allows. A subscription of a company or school that includes *shared computer activation* was not tried.
+To edit with a personal subscription, use [Word, Excel and PowerPoint on the web](https://www.microsoft365.com/) in Edge or Chrome.
 
 1. Get Microsoft's [Office Deployment Tool](https://www.microsoft.com/en-us/download/details.aspx?id=49117) and unpack it into a folder, such as `C:\Office`.
 2. Save this there as `office.xml`:
@@ -95,7 +106,7 @@ Microsoft 365 Apps for enterprise has that mode, not Office Home, Family or 2024
    reg add HKLM\SOFTWARE\Policies\Microsoft\Office\16.0\Common\Licensing /v ViewerMode /t REG_DWORD /d 1 /f
    ```
 
-Who has an account leaves out the second line. Word then asks to sign in; what comes after that is **not tried**.
+Who has a subscription of a company or school that includes shared computer activation leaves out the second line, and Word asks to sign in. That is **not tried**.
 
 ## For the console
 
@@ -207,7 +218,7 @@ Inno Setup, such as Telegram's, and says so.
 A program for .NET that does not bring it asks for it. Microsoft's installers are x86 programs, the zip files are not: get the
 *Binaries* for *Arm64* of the .NET Desktop Runtime **and** of the .NET Runtime from
 [Microsoft](https://dotnet.microsoft.com/download/dotnet), and unpack both into `C:\Program Files\dotnet`. .NET Framework 4.8 comes with
-Windows.
+Windows; 3.5, with 2.0 and 3.0, is added on a computer with Linux by [`dotnet35.sh`](linux.md#net-framework-35).
 
 A program that brings Harmony 2.4.2 (`0Harmony.dll`) ends at its start with *The runtime's Abi field is not set*: that version does not know the .NET Framework of ARM64,
 so the same can happen on any Windows PC with ARM. Harmony 2.4.3 does. A user got iikoOffice to its sign-in with a **copy** of its folder in which only this file was

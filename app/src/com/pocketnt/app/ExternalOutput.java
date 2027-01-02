@@ -14,6 +14,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
 import android.hardware.display.DisplayManager;
+import android.hardware.input.InputManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -55,6 +56,7 @@ final class ExternalOutput {
     static final String PREF_EXTERNAL_FILL = "external_fill";
     private static final int MAX_DIM = 3840;
     private static final int MIN_W = 320, MIN_H = 240;
+    private static final int AUTO_RETRIES = 6, AUTO_RETRY_MS = 500;
 
     interface Listener {
         void onExternalChanged(boolean active, String displayName, int width, int height);
@@ -71,6 +73,9 @@ final class ExternalOutput {
     private int activeDisplayId = Display.INVALID_DISPLAY;
     private String activeDisplayName = "";
     private int pendingDisplayId = Display.INVALID_DISPLAY;
+    private int retryDisplayId = Display.INVALID_DISPLAY;
+    private int retriesLeft;
+    private final Runnable retry = this::tryAgain;
     private int rawWidth, rawHeight;      // physical pixels of the external display
     private int targetWidth, targetHeight; // desktop pixels sent to kernel
 
@@ -78,6 +83,7 @@ final class ExternalOutput {
     private float cursorX = -1, cursorY = -1;
     private boolean cursorKnown;
     private int cursorShape = 1;
+    private final CursorArt cursorArt = new CursorArt();
     private int cursorButtons;
     private long clickPulseUntil;
     private Rect cursorClip;
@@ -95,13 +101,14 @@ final class ExternalOutput {
             Display d = displayManager.getDisplay(displayId);
             if (d == null || !d.isValid()) return;
             Log.i(Kernel.TAG, "external display added (auto): " + displayId + " (" + d.getName() + ")");
-            project(d);
+            projectByItself(d);
         }
 
         @Override
         public void onDisplayRemoved(int displayId) {
             session.displaysChanged();
             if (displayId == pendingDisplayId) pendingDisplayId = Display.INVALID_DISPLAY;
+            if (displayId == retryDisplayId) stopRetrying();
             if (activeDisplayId != displayId) return;
             Log.i(Kernel.TAG, "external display removed: " + displayId);
             bringBack();
@@ -201,11 +208,35 @@ final class ExternalOutput {
     void checkAutoConnect() {
         if (!isAutoEnabled(app) || isActive() || !session.running()) return;
         Display[] displays = externalDisplays(app);
-        if (displays.length > 0) project(displays[0]);
+        if (displays.length > 0) projectByItself(displays[0]);
+    }
+
+    /**
+     * Without somebody who could tap again. A display that has just been connected may refuse a presentation for a
+     * moment (InvalidDisplayException), though it is valid and takes one a little later: seen with Samsung DeX.
+     */
+    private void projectByItself(Display display) {
+        stopRetrying();
+        retryDisplayId = display.getDisplayId();
+        retriesLeft = AUTO_RETRIES;
+        project(display);
+    }
+
+    private void tryAgain() {
+        if (retryDisplayId == Display.INVALID_DISPLAY || isActive() || !session.running() || !isAutoEnabled(app)) return;
+        Display d = displayManager.getDisplay(retryDisplayId);
+        if (d != null && d.isValid()) project(d);
+    }
+
+    private void stopRetrying() {
+        main.removeCallbacks(retry);
+        retryDisplayId = Display.INVALID_DISPLAY;
+        retriesLeft = 0;
     }
 
     /** Manual toggle: return to phone if active, or pick/project onto an external display. */
     void toggle(Activity activity) {
+        stopRetrying();
         if (isActive()) {
             bringBack();
             return;
@@ -264,9 +295,11 @@ final class ExternalOutput {
             return;
         }
         updateRawSizeFromDisplay(display);
+        ExternalPresentation p = null;
         try {
-            ExternalPresentation p = new ExternalPresentation(windowCtx, display);
+            p = new ExternalPresentation(windowCtx, display);
             p.show();
+            stopRetrying();
             presentation = p;
             view = p.displayView;
             activeDisplayId = display.getDisplayId();
@@ -284,12 +317,21 @@ final class ExternalOutput {
                     + " (" + activeDisplayName + ") " + targetWidth + "x" + targetHeight);
         } catch (RuntimeException e) {
             Log.w(Kernel.TAG, "external: failed to show presentation on display " + display.getDisplayId(), e);
+            // show() has started it before the window was refused, and dismiss() does nothing for one that is not shown.
+            if (p != null && presentation != p) p.onStop();
             closePresentationOnly();
+            if (e instanceof WindowManager.InvalidDisplayException && display.getDisplayId() == retryDisplayId && retriesLeft > 0) {
+                retriesLeft--;
+                main.postDelayed(retry, AUTO_RETRY_MS);
+                return;
+            }
+            stopRetrying();
             Toast.makeText(app, R.string.external_failed, Toast.LENGTH_SHORT).show();
         }
     }
 
     void bringBack() {
+        stopRetrying();
         pendingDisplayId = Display.INVALID_DISPLAY;
         boolean wasActive = isActive();
         closePresentationOnly();
@@ -345,6 +387,11 @@ final class ExternalOutput {
         }
     }
 
+    /** What the display settings keep while this display is in use. One from before profiles existed is the fallback. */
+    private static int saved(SharedPreferences prefs, String key, int fallback) {
+        return prefs.getInt(PanelActivity.EXTERNAL_PROFILE + key, prefs.getInt(key, fallback));
+    }
+
     /** Computes desktop resolution for the external display and sends it to the kernel. */
     void syncSize() {
         if (!isActive()) return;
@@ -353,16 +400,16 @@ final class ExternalOutput {
         if (w <= 0 || h <= 0) return;
 
         SharedPreferences prefs = app.getSharedPreferences("app", Context.MODE_PRIVATE);
-        int res = prefs.getInt(PanelActivity.PREF_RES_SCALE, 100);
+        int res = saved(prefs, PanelActivity.PREF_RES_SCALE, 100);
         int outW, outH;
         if (res == 0) {
-            outW = Math.max(MIN_W, Math.min(MAX_DIM, prefs.getInt(PanelActivity.PREF_RES_W, 1280)));
-            outH = Math.max(MIN_H, Math.min(MAX_DIM, prefs.getInt(PanelActivity.PREF_RES_H, 720)));
+            outW = Math.max(MIN_W, Math.min(MAX_DIM, saved(prefs, PanelActivity.PREF_RES_W, 1280)));
+            outH = Math.max(MIN_H, Math.min(MAX_DIM, saved(prefs, PanelActivity.PREF_RES_H, 720)));
         } else {
             if (res != 25 && res != 35 && res != 50 && res != 75 && res != 100) res = 100;
             outW = Math.max(MIN_W, Math.min(MAX_DIM, Math.round(w * res / 100f)));
             outH = Math.max(MIN_H, Math.min(MAX_DIM, Math.round(h * res / 100f)));
-            int shIdx = prefs.getInt(MainActivity.PREF_SHAPE, 0);
+            int shIdx = saved(prefs, MainActivity.PREF_SHAPE, 0);
             if (shIdx > 0 && shIdx < MainActivity.SHAPES.length) {
                 int[] sh = PanelActivity.shaped(outW, outH, MainActivity.SHAPES[shIdx][0], MainActivity.SHAPES[shIdx][1]);
                 outW = Math.max(MIN_W, Math.min(MAX_DIM, sh[0]));
@@ -409,6 +456,14 @@ final class ExternalOutput {
     void onPointerShape(int shape) {
         main.post(() -> {
             cursorShape = shape;
+            ExternalDisplayView v = view;
+            if (v != null) v.invalidate();
+        });
+    }
+
+    void onPointerPicture(Bitmap picture, int x, int y, int unit) {
+        main.post(() -> {
+            cursorArt.picture(picture, x, y, unit);
             ExternalDisplayView v = view;
             if (v != null) v.invalidate();
         });
@@ -468,6 +523,35 @@ final class ExternalOutput {
 
     private final class ExternalPresentation extends Presentation {
         ExternalDisplayView displayView;
+        private final SharedPreferences.OnSharedPreferenceChangeListener captureSetting = (prefs, key) -> {
+            if (MouseCapture.isSetting(key)) matchMouse();
+        };
+        private final InputManager.InputDeviceListener captureDevices = new InputManager.InputDeviceListener() {
+            @Override public void onInputDeviceAdded(int id) { matchMouse(); }
+            @Override public void onInputDeviceRemoved(int id) { matchMouse(); }
+            @Override public void onInputDeviceChanged(int id) { matchMouse(); }
+        };
+
+        private void matchMouse() {
+            MouseCapture.match(displayView, MouseCapture.wanted(app, true));
+        }
+
+        @Override
+        protected void onStart() {
+            super.onStart();
+            app.getSharedPreferences("app", Context.MODE_PRIVATE).registerOnSharedPreferenceChangeListener(captureSetting);
+            app.getSystemService(InputManager.class).registerInputDeviceListener(captureDevices, main);
+            matchMouse();
+        }
+
+        @Override
+        protected void onStop() {
+            app.getSharedPreferences("app", Context.MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(captureSetting);
+            app.getSystemService(InputManager.class).unregisterInputDeviceListener(captureDevices);
+            MouseCapture.match(displayView, false);
+            releaseKeys();
+            super.onStop();
+        }
 
         ExternalPresentation(Context outerContext, Display display) {
             super(outerContext, display);
@@ -501,6 +585,13 @@ final class ExternalOutput {
         }
 
         @Override
+        public void onWindowFocusChanged(boolean focused) {
+            super.onWindowFocusChanged(focused);
+            if (!focused) releaseKeys();
+            matchMouse();
+        }
+
+        @Override
         public boolean dispatchGenericMotionEvent(MotionEvent e) {
             Gamepads pads = session.gamepads();
             return (pads != null && pads.motion(e)) || super.dispatchGenericMotionEvent(e);
@@ -530,7 +621,6 @@ final class ExternalOutput {
         private final Paint paint = new Paint();
         private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF dst = new RectF();
-        private final CursorArt cursorArt = new CursorArt();
         private final Map<Integer, Integer> held = new TreeMap<>();
         private volatile Bitmap shown;
         private boolean smoothWhenZoomed = true;
@@ -695,6 +785,18 @@ final class ExternalOutput {
         }
 
         @Override
+        public void onPointerCaptureChange(boolean captured) {
+            super.onPointerCaptureChange(captured);
+            movedX = movedY = 0;
+            if (!captured && cursorButtons != 0) {
+                cursorButtons = 0;
+                Link link = session.link();
+                if (link != null) link.pointer(Math.round(cursorX), Math.round(cursorY), 0);
+            }
+            invalidate();
+        }
+
+        @Override
         public boolean onCapturedPointerEvent(MotionEvent e) {
             Link link = session.link();
             Bitmap b = shown;
@@ -706,6 +808,7 @@ final class ExternalOutput {
                 cursorY = b.getHeight() / 2f;
                 cursorKnown = true;
             }
+            if (e.isFromSource(InputDevice.SOURCE_TOUCHPAD)) return onCapturedTrackpad(link, e);
             float dx = 0, dy = 0;
             if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_HOVER_MOVE) {
                 for (int i = 0; i < e.getHistorySize(); i++) {
@@ -715,14 +818,23 @@ final class ExternalOutput {
                 dx += e.getX();
                 dy += e.getY();
             }
+            moveCaptured(link, dx, dy, buttonsOf(e));
+            return true;
+        }
+
+        /** Moves the pointer by this much of the view. */
+        private void moveCaptured(Link link, float dx, float dy, int buttons) {
             updateDst();
             if (dst.width() > 0 && dst.height() > 0) {
-                dx *= b.getWidth() / dst.width();
-                dy *= b.getHeight() / dst.height();
+                dx *= shown.getWidth() / dst.width();
+                dy *= shown.getHeight() / dst.height();
             }
+            float gain = MouseCapture.speed(getContext());
+            dx *= gain;
+            dy *= gain;
             cursorX += dx;
             cursorY += dy;
-            cursorButtons = buttonsOf(e);
+            cursorButtons = buttons;
             clampCursor();
             movedX += dx;
             movedY += dy;
@@ -732,6 +844,66 @@ final class ExternalOutput {
             lastLocalMove = SystemClock.uptimeMillis();
             link.pointer(Math.round(cursorX), Math.round(cursorY), cursorButtons, byX, byY);
             invalidate();
+        }
+
+        private float padX, padY, padDownX, padDownY;
+        private int padMost;  // fingers since the first came
+        private boolean padMoved;
+        private long padDownTime;
+
+        /** A trackpad that is ours alone tells where its fingers are, not how far they went. As in PanelView, but for swipes of three fingers. */
+        private boolean onCapturedTrackpad(Link link, MotionEvent e) {
+            int action = e.getActionMasked(), fingers = e.getPointerCount(), buttons = buttonsOf(e);
+            // Once across the trackpad is a little more than once across the screen.
+            InputDevice.MotionRange across = e.getDevice() == null ? null : e.getDevice().getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_TOUCHPAD);
+            float scale = across == null || across.getRange() <= 0 ? 1 : getWidth() * 1.15f / across.getRange();
+            float x = 0, y = 0;
+            int counted = 0;
+            for (int i = 0; i < fingers; i++) {
+                if (action == MotionEvent.ACTION_POINTER_UP && i == e.getActionIndex()) continue;  // the pointer does not jump to the others
+                x += e.getX(i) * scale;
+                y += e.getY(i) * scale;
+                counted++;
+            }
+            x /= Math.max(1, counted);
+            y /= Math.max(1, counted);
+            float density = getResources().getDisplayMetrics().density;
+            switch (action) {
+                case MotionEvent.ACTION_DOWN:
+                    padMost = 0;
+                    padMoved = false;
+                    padDownTime = SystemClock.uptimeMillis();
+                    // fall through
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    padMost = Math.max(padMost, fingers);
+                    padDownX = x;
+                    padDownY = y;
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (Math.hypot(x - padDownX, y - padDownY) > 6 * density) padMoved = true;
+                    if (!padMoved) break;
+                    if (buttons != 0 || padMost == 1) moveCaptured(link, x - padX, y - padY, buttons);
+                    else if (fingers == 2 && padMost == 2) {
+                        wheelUp += (y - padY) / (48 * density) * 120;
+                        wheelRight -= (x - padX) / (48 * density) * 120;
+                        int up = (int) wheelUp, right = (int) wheelRight;
+                        wheelUp -= up;
+                        wheelRight -= right;
+                        if (up != 0) link.wheel(up);
+                        if (right != 0) link.wheelSideways(right);
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                    if (cursorButtons == 0 && buttons == 0 && !padMoved && padMost <= 2 && SystemClock.uptimeMillis() - padDownTime < 250) {
+                        moveCaptured(link, 0, 0, padMost == 2 ? 2 : 1);
+                        moveCaptured(link, 0, 0, 0);
+                    }
+                    break;
+                default:
+            }
+            padX = x;
+            padY = y;
+            if (buttons != cursorButtons) moveCaptured(link, 0, 0, buttons);
             return true;
         }
 

@@ -49,8 +49,11 @@ final class Link {
         /** Whether a finger that moves drags what is at this place, or scrolls. */
         default void onTouchKind(boolean drags, int x, int y) { }
 
-        /** The pointer's shape, one of Windows' IDC_ numbers. */
+        /** The pointer's shape, one of Windows' IDC_ numbers; 1 is a program's own, which looks as onPointerPicture said. */
         default void onPointerShape(int shape) { }
+
+        /** What a program's own pointer looks like, the place in it that points, and how wide Windows' own ones are now. */
+        default void onPointerPicture(Bitmap picture, int x, int y, int unit) { }
 
         /** Where the pointer is now, in Windows pixels; buttons: 1 left, 2 right, 4 middle. */
         default void onCursor(int x, int y, int buttons) { }
@@ -93,6 +96,9 @@ final class Link {
 
         /** A program records sound. */
         default void onRecording() { }
+
+        /** A program uses the camera. */
+        default void onCamera() { }
 
         /** A program needs the screen to stay on, as for a video, or no more. */
         default void onStayAwake(boolean on) { }
@@ -160,6 +166,11 @@ final class Link {
             height = h;
         }
         send(hello());
+    }
+
+    /** Whether this picture is as large as was asked for. A window that cannot be sized may need more, and a game may have set less. */
+    synchronized boolean fits(Bitmap picture) {
+        return picture.getWidth() >= width && picture.getHeight() >= height;
     }
 
     private synchronized String hello() {
@@ -319,7 +330,7 @@ final class Link {
             stale[i].setEmpty();
         }
         ringAt = 0;
-        frame = ring[0];
+        frame = null;
     }
 
     private static Bitmap blank(int w, int h) {
@@ -391,6 +402,12 @@ final class Link {
             case 'q':
                 listener.onPointerShape(numbers(line)[0]);
                 break;
+            case 'r': {
+                String[] f = line.split(" ");
+                listener.onPointerPicture(picture(f[6], Integer.parseInt(f[4]), Integer.parseInt(f[5])),
+                        Integer.parseInt(f[1]), Integer.parseInt(f[2]), Integer.parseInt(f[3]));
+                break;
+            }
             case 'c': {
                 int[] v = numbers(line);
                 listener.onCursor(v[0], v[1], v[2]);
@@ -420,13 +437,12 @@ final class Link {
             case 'o': {
                 String[] f = line.split(" ");
                 int size = Integer.parseInt(f[2]);
-                int[] px = new int[size * size];
-                for (int i = 0; i < px.length; i++) px[i] = Integer.parseUnsignedInt(f[3].substring(i * 8, i * 8 + 8), 16);
-                listener.onIcon(Long.parseLong(f[1]), Bitmap.createBitmap(px, size, size, Bitmap.Config.ARGB_8888));
+                listener.onIcon(Long.parseLong(f[1]), picture(f[3], size, size));
                 break;
             }
             case 'a':
-                listener.onRecording();
+                if (numbers(line)[0] == 2) listener.onCamera();
+                else listener.onRecording();
                 break;
             case 'y':
                 listener.onStayAwake(numbers(line)[0] != 0);
@@ -453,6 +469,13 @@ final class Link {
         }
     }
 
+    /** A picture as the host writes it: eight digits a pixel. */
+    private static Bitmap picture(String hex, int width, int height) {
+        int[] px = new int[width * height];
+        for (int i = 0; i < px.length; i++) px[i] = Integer.parseUnsignedInt(hex.substring(i * 8, i * 8 + 8), 16);
+        return Bitmap.createBitmap(px, width, height, Bitmap.Config.ARGB_8888);
+    }
+
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final List<Bitmap> DRAWN = new ArrayList<>();  // what Android has not taken the pixels of yet
 
@@ -477,7 +500,7 @@ final class Link {
 
     /** Copies a part of the shared frame into a free bitmap of the triple-buffered ring, and shows it. */
     private void copy(int x, int y, int w, int h) {
-        if (raw == null || frame == null || w <= 0 || h <= 0) return;
+        if (raw == null || w <= 0 || h <= 0) return;
         final boolean fullRgba = rgba && stride == frameW
                 && ((x == 0 && y == 0 && w == frameW && h == frameH) || (long) w * h * 2 >= (long) frameW * frameH);
         Rect changed = fullRgba ? new Rect(0, 0, frameW, frameH) : new Rect(x, y, x + w, y + h);
@@ -629,13 +652,17 @@ final class Link {
         send("t " + s.replace("\n", ""));
     }
 
-    /** The phone has another network now, or a VPN has come or gone. */
-    void networkChanged(long network) {
-        send("N " + network);
+    /** The phone has another network now, or a VPN has come or gone. The gateway is an IPv4 address, or empty. */
+    void networkChanged(long network, String gateway) {
+        send("N " + network + " " + gateway);
     }
 
     void battery(int state) {
         send("B " + state);
+    }
+
+    void phoneStatus(String line) {
+        send("S " + line);
     }
 
     /** What a game controller has pressed, see Gamepads. */

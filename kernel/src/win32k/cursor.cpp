@@ -1,5 +1,6 @@
 // Cursors and icons: user objects any process of the session can draw. The bitmaps a program
 // hands over belong to it, so their pixels are copied into the session.
+#include <algorithm>
 #include <cstring>
 
 #include "../log.hpp"
@@ -39,15 +40,16 @@ CurIcon* find(u64 h) {
     return it == cursors().all.end() ? nullptr : &it->second;
 }
 
-CurIcon& new_curicon(u32 tid, bool icon) {
+CurIcon* new_curicon(u32 tid, bool icon) {
     u64 obj = heap_alloc(0x40);
     u64 h = handle_alloc(TYPE_CURSOR, obj, tid);
+    if (!h) return heap_free(obj), nullptr;
     CurIcon& ci = cursors().all[h];
     ci.h = h;
     ci.obj = obj;
     ci.icon = icon;
     ci.pid = tid ? current_pid() : 0;
-    return ci;
+    return &ci;
 }
 
 // A UNICODE_STRING that may hold an integer resource id in its Buffer.
@@ -115,12 +117,43 @@ u32 cursor_shape(u64 h) {
     return ci && ci->res_id >= 32512 && ci->res_id <= 32651 ? ci->res_id : 1;
 }
 
+u64 system_cursor(u32 id) {
+    for (auto& [h, ci] : cursors().all)
+        if (ci.shared && !ci.pid && !ci.icon && ci.res_id == id && ci.res_name.empty() && (ci.module.empty() || ci.module == u"USER32")) return h;
+    // Nothing draws it here, so it needs no picture.
+    CurIcon* made = new_curicon(0, false);
+    if (!made) return 0;
+    CurIcon& ci = *made;
+    ci.module = u"USER32";
+    ci.res_id = id;
+    ci.shared = true;
+    return ci.h;
+}
+
 u32 pointer_shape() {
     const Input& in = input_state();
     Window* w = window(in.capture);
     if (!w) w = window(in.over);
     if (const Queue* q = w && w->tid ? find_queue(w->tid) : nullptr; q && q->cursor_count < 0) return 0;
     return cursor_shape(in.cursor);
+}
+
+bool pointer_picture(PointerPicture& out) {
+    const CurIcon* ci = find(input_state().cursor);
+    if (!ci || ci->frame.color.empty() || ci->frame.cx > 256 || ci->frame.cy > 256) return false;
+    const Frame& f = ci->frame;
+    out.w = f.cx, out.h = f.cy;
+    out.x = std::clamp(ci->hot_x, 0, f.cx - 1), out.y = std::clamp(ci->hot_y, 0, f.cy - 1);
+    out.bgra.assign(f.color.begin(), f.color.end());
+    if (f.has_alpha) return true;
+    for (size_t i = 0; i < out.bgra.size(); ++i) {
+        if (!f.has_color) out.bgra[i] = f.mask[i] == 2 ? 0xFFFFFF : 0;
+        // Set in both halves, it turns what is below it around. The app has no such pointer: black, as on a white window.
+        const bool shows = !(f.mask[i] & 1) || f.mask[i] == 3 || (f.has_color && (out.bgra[i] & 0xFFFFFF));
+        if (f.has_color && (f.mask[i] & 1)) out.bgra[i] = 0;
+        out.bgra[i] = shows ? out.bgra[i] | 0xFF000000 : 0;
+    }
+    return true;
 }
 
 bool pointer_held() {
@@ -216,9 +249,12 @@ NTSYS(NtUserFindExistingCursorIcon) {
         if (ci.shared && (!ci.pid || ci.pid == current_pid()) && ci.icon == icon && ci.module == mod && ci.res_id == id && ci.res_name == name &&
             (!cx || !ci.frame.cx || ci.frame.cx == cx))
             return h;
-    if (!icon && id >= 32512 && id <= 32672 && (mod.empty() || mod == u"USER32")) {
-        // A system cursor: nothing draws it here, so it needs no picture.
-        CurIcon& ci = new_curicon(0, false);
+    if (!icon && id >= 32512 && id <= 32672 && !(id >= 32652 && id <= 32662) && (mod.empty() || mod == u"USER32")) {
+        // A system cursor: nothing draws it here, so it needs no picture. Those for scrolling with the middle button, 32652 to 32662, are
+        // not drawn here: user32 has them, and loads them itself when none is found.
+        CurIcon* made = new_curicon(0, false);
+        if (!made) return 0;
+        CurIcon& ci = *made;
         ci.module = mod;
         ci.res_id = id;
         ci.shared = true;
@@ -231,7 +267,9 @@ NTSYS(NtUserFindExistingCursorIcon) {
         i32 size = cx ? cx : 32;
         std::vector<u32> pixels = user32_icon(kGroups[id - 32512], size);
         if (pixels.empty()) return 0;
-        CurIcon& ci = new_curicon(0, true);
+        CurIcon* made = new_curicon(0, true);
+        if (!made) return 0;
+        CurIcon& ci = *made;
         ci.module = mod;
         ci.res_id = id;
         ci.shared = true;
@@ -247,7 +285,11 @@ NTSYS(NtUserFindExistingCursorIcon) {
 }
 
 // NtUserCreateEmptyCursorObject(bIcon) -> handle
-NTSYS(NtUserCreateEmptyCursorObject) { return new_curicon(w32(c).tid, c.arg32(0) != 0).h; }
+NTSYS(NtUserCreateEmptyCursorObject) {
+    if (const CurIcon* ci = new_curicon(w32(c).tid, c.arg32(0) != 0)) return ci->h;
+    set_last_error(c, 1158);  // ERROR_NO_MORE_USER_HANDLES
+    return 0;
+}
 
 // NtUserSetCursorIconData(h, UNICODE_STRING* module, UNICODE_STRING* resource, CURSORDATA*)
 static u64 set_icon_data(Call& c) {
@@ -313,7 +355,7 @@ NTSYS(NtUserGetIconInfo) {
         // the height as it copies an icon.
         mask->height = color && !c.arg32(5) ? cy : 2 * cy;
         mask->bpp = 1;
-        mask->pixels.assign(size_t(cx) * mask->height, 0);
+        mask->pixels = Pixels(size_t(cx) * mask->height);
         for (size_t i = 0; i < f.mask.size(); ++i) {
             mask->pixels[i] = (f.mask[i] & 1) ? 0xFFFFFF : 0;
             if (!color) mask->pixels[i + f.mask.size()] = (f.mask[i] & 2) ? 0xFFFFFF : 0;
@@ -328,7 +370,8 @@ NTSYS(NtUserGetIconInfo) {
             b->width = cx;
             b->height = cy;
             b->bpp = 32;
-            b->pixels.assign(f.color.begin(), f.color.end());
+            b->pixels = Pixels(f.color.size());
+            std::copy(f.color.begin(), f.color.end(), b->pixels.data());
             *gp<u64>(p + 0x18) = gdi_insert(b);
         }
     }

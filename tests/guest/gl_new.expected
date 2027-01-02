@@ -1,4 +1,5 @@
 formats: 1, some, and no more than Windows lists with its own: 1
+each of them can be asked about: 1, those of the driver are usable: 1, and one more is an error: 1
 a square made of a point: 40bfffff
 its corner: 40bfffff
 beside it: 000000ff
@@ -18,6 +19,10 @@ a texture: 4080c0ff
 its parts turned: ff00c040
 a shader of two texts: 808000ff
 a name that hides itself: 00ff00ff
+a name that hides its function: 00ff00ff
+what a function of the same name gives out: 00ffffff
+a name that hides its structure: ffff00ff
+another name that only looks like the hidden one: ff40ffff
 structures without a name: 80ff00ff
 a texture with signs: 8080ffff
 so far: 0

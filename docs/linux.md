@@ -14,7 +14,7 @@ It is the kernel of the Android app. The archives, `PocketNT-VERSION-linux-x64.t
 
 - A computer with an **ARM64 or x64 processor** and Linux with **memory pages of 4 KB**. `getconf PAGESIZE` has to say `4096`. Some systems for
   ARM64 use 16 or 64 KB; Windows cannot run there.
-- On x64, 32-bit programs need Linux 5.9 or newer and a processor with `fsgsbase` in `/proc/cpuinfo`, as nearly all of the last ten years have it.
+- On x64, 32-bit programs are faster with `fsgsbase` in `/proc/cpuinfo` (Linux 5.9 or newer). Without it they need a Linux with `modify_ldt`.
   It has been tried on Ubuntu 24.04 only.
 - For the desktop, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36), and X11 or Wayland.
 - For the GPU, a **Vulkan driver** of the system, as Mesa and NVIDIA have them. Without one the processor draws.
@@ -42,7 +42,8 @@ downloads and installs Windows with Microsoft Edge.
 ./pocketnt-desktop --menu          # adds PocketNT to the menu of your desktop; --no-menu removes it
 ```
 
-- **Size.** The desktop follows the window. Ctrl+Alt+Enter is for full screen, and back.
+- **Size.** The desktop follows the window. Ctrl+Alt+Enter is for full screen, and back; so is *Full screen* in the menu of PocketNT's icon in the system's tray.
+- **☰ in the taskbar** is the menu of PocketNT itself: full screen, help, the log, and shutting down. (On a phone it has the settings.)
 - **Clipboard.** Text goes both ways. Input methods work.
 - **Sound** goes through PipeWire, PulseAudio or ALSA, and programs can record.
 - **GPU.** Direct3D 10 and 11, OpenGL 3.3 and Vulkan draw with it. The driver is tried first; if it fails, the processor draws. `POCKETNT_GPU=0` in the
@@ -50,6 +51,21 @@ downloads and installs Windows with Microsoft Edge.
 - **Closing the window** shuts Windows down. Programs with something unsaved ask first.
 
 If something goes wrong, attach `~/.local/state/pocketnt/kernel.log` to your [report](https://github.com/everettjf/PocketNT/issues/new/choose).
+
+### On a server, without a screen
+
+`pocketnt-desktop` needs X11 or Wayland. On a computer that has neither, such as a virtual machine in a data centre, it runs in a virtual X
+server that is a VNC server, such as TigerVNC's `Xvnc`:
+
+```bash
+Xvnc :1 -geometry 1280x800 -depth 24 -localhost -SecurityTypes None &
+DISPLAY=:1 SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy POCKETNT_GPU=0 ./pocketnt-desktop
+```
+
+The window is smaller than that screen. A window manager that maximizes it, such as `openbox`, has it fill the screen.
+
+The port is only as safe as you make it: nothing is encrypted, and here nobody is asked for a password. Leave it on `127.0.0.1` and reach it
+through SSH (`ssh -L 5901:127.0.0.1:5901 server`).
 
 ## The command
 
@@ -72,6 +88,23 @@ It says what the computer lacks, asks whether you accept Microsoft's terms, down
 | `--root DIR` | puts Windows somewhere else; `pocketnt --root DIR` or the variable `POCKETNT_ROOT` says so later |
 
 To remove everything, delete the directory. Only the desktop writes elsewhere: its log, and the entry of `--menu`.
+
+### .NET Framework 3.5
+
+Windows comes with .NET Framework 4.8. A program made for 2.0, 3.0 or 3.5 needs those, which on a computer *Windows Features* turns on. Here
+
+```bash
+./dotnet35.sh
+```
+
+does. It asks whether you accept Microsoft's terms for it, downloads Microsoft's own package
+(*.NET Framework 3.5 Service Pack 1*, 231 MB), checks it and has Windows unpack it to where it belongs: about 180 MB on a computer with an ARM64
+processor, about 300 MB with an x64 one. `--accept-license` does not ask, `--file FILE` takes a `dotnetfx35.exe` that you have already, and
+`--root DIR` names another Windows.
+
+There is no .NET Framework 3.5 for ARM64, on Windows neither: on such a computer these are the files for x86 programs. A program that says
+it is for any processor starts as an ARM64 one there and does not find them yet. The files are those of the package of 2008, not those
+Windows Update would bring today: do not give such a program files you do not trust.
 
 ### Run
 

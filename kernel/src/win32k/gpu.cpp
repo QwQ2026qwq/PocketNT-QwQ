@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "../boot.hpp"
+#include "../hostgpu.hpp"
 #include "../log.hpp"
 #include "../spawn.hpp"
 #include "../vm.hpp"
@@ -144,6 +145,7 @@ NTSTATUS connect(Escape& e) {
         } else {
             int sv[2];
             if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) return st::INSUFFICIENT_RESOURCES;
+            reinterpret_cast<Header*>(base)->older = host_gpu_info().older;
             int pid = spawn_gpu({sv[1], mem, log_fd()});
             ::close(sv[1]);
             ::close(mem);
@@ -158,7 +160,10 @@ NTSTATUS connect(Escape& e) {
         g_header = reinterpret_cast<Header*>(base);
         gpu_stats_add_memory(current_pid(), 0, kHeader + kRingSize, kHeader + kRingSize);
     }
-    if (!wait_word(&g_header->ready, 0, 5000) || g_header->lost) {
+    // On a Mac the driver first compiles all shaders that it has kept. macOS remembers the results, apart for the first, second, third ...
+    // program that draws at the same time; whoever finds none needs 10 seconds and more, and was left without a GPU for good. The wait
+    // ends when the process does.
+    if (!wait_word(&g_header->ready, 0, remote() ? 120000 : 5000) || g_header->lost) {
         logf(g_header->lost ? "[gpu] the Vulkan process has ended: see above" : "[gpu] the Vulkan process does not answer");
         return st::UNSUCCESSFUL;
     }
@@ -214,6 +219,9 @@ bool gpu_remote_info(DeviceInfo& info) {
 
 u32 gpu_submitted() { return g_header ? __atomic_load_n(&g_header->submitted, __ATOMIC_ACQUIRE) : 0; }
 bool gpu_done(u32 serial) { return !g_header || g_header->lost || static_cast<i32>(g_header->completed - serial) >= 0; }
+void gpu_crossed() {
+    if (g_header) __atomic_fetch_add(&g_header->crossed, 1, __ATOMIC_RELEASE);
+}
 bool gpu_lost() { return g_header && g_header->lost; }
 void gpu_wait(u32 serial) {
     while (!gpu_done(serial)) {
@@ -224,6 +232,9 @@ void gpu_wait(u32 serial) {
 
 namespace {
 u64 g_direct_hwnd = 0, g_direct_failed = 0;  // the window that the images are for; a size that there were none for
+u64 g_direct_used = 0;                       // when that window last had a frame for them
+u32 g_direct_last = 0;                       // the images themselves, also while they are not to be presented to
+u64 g_direct_others = 0;                     // when a frame of their size was last presented that was not that window's
 
 struct RawPacket {
     std::vector<u8> data;
@@ -296,10 +307,27 @@ bool gpu_direct_take_frame(u64 memory, u32 bytes, u32 mips, DirectFrame& f) {
     return f.slot < kDirectSlots;
 }
 
+bool gpu_direct_is_of(u64 hwnd, const DirectFrame& f) {
+    std::lock_guard lk(g_mu);
+    return hwnd && hwnd == g_direct_hwnd && f.swap_id == g_direct_last;
+}
+
+bool gpu_direct_fits(u32 width, u32 height, u64 hwnd) {
+    std::lock_guard lk(g_mu);
+    return !g_header || !g_direct_last || (hwnd == g_direct_hwnd && g_header->direct_width == width && g_header->direct_height == height);
+}
+
+void gpu_direct_others(u32 width, u32 height, u64 hwnd) {
+    std::lock_guard lk(g_mu);
+    if (!g_header || !g_direct_last || hwnd == g_direct_hwnd || g_header->direct_width != width || g_header->direct_height != height) return;
+    g_direct_others = now_ms();
+    __atomic_store_n(&g_header->direct_swap_id, 0, __ATOMIC_RELEASE);
+}
+
 bool gpu_direct_read(const DirectFrame& f) {
-    static std::mutex one;
-    std::lock_guard lk(one);
-    if (!g_header || g_header->lost) return false;
+    gpu_wait(f.serial);  // before that the image has an older frame
+    std::lock_guard lk(g_mu);  // the images stay meanwhile
+    if (!g_header || g_header->lost || f.swap_id != g_direct_last) return false;
     std::memcpy(const_cast<DirectFrame*>(&g_header->direct_read), &f, sizeof f);
     const u32 want = g_header->direct_want + 1;
     __atomic_store_n(&g_header->direct_want, want, __ATOMIC_SEQ_CST);
@@ -321,8 +349,12 @@ bool gpu_direct_turn(u64 hwnd) {
     return !f.hwnd || f.hwnd == hwnd || now_ms() - f.at > 1000;
 }
 
-void gpu_direct_disable() {
+// Not for the frames of another window of the program, which only has to draw with a copy: one window keeps the images. But the
+// driver knows them by their size alone, so that another window of the same size turns them off.
+void gpu_direct_disable(u32 width, u32 height, u64 hwnd) {
     if (!g_header) return;
+    std::lock_guard lk(g_mu);
+    if (hwnd != g_direct_hwnd && (g_header->direct_width != width || g_header->direct_height != height)) return;
     __atomic_store_n(&g_header->direct_swap_id, 0, __ATOMIC_RELEASE);
 }
 
@@ -331,7 +363,23 @@ u32 gpu_direct_ensure(u32 width, u32 height, u64 hwnd) {
     std::lock_guard lk(g_mu);
     if (g_sock < 0 || !g_header || g_header->lost || g_direct_failed == (u64(width) << 32 | height)) return 0;
     const u32 cur = __atomic_load_n(&g_header->direct_swap_id, __ATOMIC_ACQUIRE);
-    if (cur && g_header->direct_width == width && g_header->direct_height == height && g_direct_hwnd == hwnd) return cur;
+    const u64 now = now_ms();
+    // Two windows that present by turns would have new images made for each frame, 8 MB and more apiece.
+    if (g_direct_last && g_direct_hwnd != hwnd && now - g_direct_used < 1000) {
+        if (g_header->direct_width == width && g_header->direct_height == height)  // the driver cannot tell them apart
+            __atomic_store_n(&g_header->direct_swap_id, 0, __ATOMIC_RELEASE);
+        return 0;
+    }
+    if (g_direct_last && g_direct_hwnd == hwnd && g_header->direct_width == width && g_header->direct_height == height) {
+        g_direct_used = now;
+        if (now - g_direct_others < 1000) return 0;
+        if (cur) return cur;
+        // The ones from before, if no others were shown since and no display came that does not have them.
+        if (display().direct_next_id.load(std::memory_order_relaxed) == g_direct_last + 1) {
+            __atomic_store_n(&g_header->direct_swap_id, g_direct_last, __ATOMIC_RELEASE);
+            return g_direct_last;
+        }
+    }
 
     u32 want_id = display().direct_next_id.fetch_add(1, std::memory_order_relaxed);
     if (!want_id) want_id = display().direct_next_id.fetch_add(1, std::memory_order_relaxed);
@@ -366,7 +414,7 @@ u32 gpu_direct_ensure(u32 width, u32 height, u64 hwnd) {
 
     g_header->direct_width = width;
     g_header->direct_height = height;
-    g_direct_hwnd = hwnd;
+    g_direct_hwnd = hwnd, g_direct_used = now, g_direct_last = ack_id;
     __atomic_store_n(&g_header->direct_swap_id, ack_id, __ATOMIC_RELEASE);
     PN_INFO("[gpu] direct AHardwareBuffer swapchain %u: %ux%u for hwnd %llx", ack_id, width, height, (unsigned long long)hwnd);
     return ack_id;
@@ -378,6 +426,7 @@ NTSTATUS gpu_escape(Escape& e) {
     switch (e.op) {
     case Escape::AddArena: return add_arena(e);
     case Escape::Known: e.b = dxgk::shared_known(e.a); return st::SUCCESS;
+    case Escape::Crossing: e.p = dxgk::crossing_of(e.a); return st::SUCCESS;
     case Escape::Shown: e.b = frames_shown(e.a); return st::SUCCESS;
     case Escape::Wake:
         if (remote()) return tell(g_sock, Remote::Wake, 0, 0, "") ? st::SUCCESS : st::UNSUCCESSFUL;

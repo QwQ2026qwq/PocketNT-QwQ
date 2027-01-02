@@ -105,6 +105,7 @@
     <string name="display_scale_auto_value">Skala: Otomatis (%1$d%% · %2$d DPI)</string>
     <string name="display_scale_custom_value">Skala: %1$d%% (%2$d DPI)</string>
     <string name="display_smooth_zoom">Haluskan gambar saat di-zoom</string>
+    <string name="display_finger_draws">Satu jari menggambar dan menyeret, dua jari menggulir</string>
     <string name="display_smooth_zoom_about">Tampilan 1:1 selalu tajam. Nonaktifkan agar piksel tetap tajam tanpa dihaluskan, bahkan saat diperbesar.</string>
     <string name="display_stretch">Regangkan gambar ke seluruh layar</string>
     <string name="display_stretch_about">Untuk game beresolusi kecil seperti 640 x 480, yang jika tidak menyisakan hitam di sisi. Bentuk menjadi lebih lebar.</string>
@@ -124,8 +125,7 @@
     <string name="display_apply">Terapkan</string>
     <string name="display_restart_about">Skala tampilan yang baru akan berlaku setelah Windows dimulai ulang.</string>
     <string name="bar_mouse">Mouse</string>
-    <string name="bar_capture">Mouse dan touchpad khusus untuk Windows</string>
-    <string name="capture_on">Gestur tiga dan empat jari di touchpad serta tepi layar sekarang digunakan untuk Windows. Ketuk layar atau tombol menu di taskbar untuk mendapatkan kembali pointer.</string>
+    <string name="bar_keys">Keyboard fisik khusus untuk Windows</string>
     <string name="capture_off">Mouse kembali digunakan bersama Android.</string>
     <string name="bar_own_window">Di jendela sendiri</string>
     <string name="bar_shortcut">Tambahkan ke layar utama</string>
@@ -147,6 +147,7 @@
     <string name="lost_title">Windows berhenti</string>
     <string name="lost_about">Sesi berakhir secara tidak terduga. Detailnya ada di laporan.</string>
     <string name="lost_killed">Android menghentikan Windows untuk mengosongkan memori atau karena prosesnya terlalu banyak. Menutup aplikasi lain dan membuka lebih sedikit program sekaligus mungkin membantu. Jika sering terjadi, aktifkan “Nonaktifkan batasan proses turunan” di opsi developer Android, jika tersedia di ponsel Anda.</string>
+    <string name="lost_killed_old">Android menghentikan Windows untuk mengosongkan memori atau karena prosesnya terlalu banyak. Menutup aplikasi lain dan membuka lebih sedikit program sekaligus mungkin membantu. Jika sering terjadi, “Yang bisa dilakukan” di bawah menunjukkan cara mencabut batasnya di perangkat ini.</string>
     <string name="lost_forbidden">Android di ponsel ini melarang sesuatu yang diperlukan PocketNT. Laporkan masalah ini agar dapat diperbaiki.</string>
     <string name="lost_crashed">PocketNT mengalami error (sinyal %1$d). Laporkan masalah ini agar dapat diperbaiki.</string>
     <string name="lost_fatal">PocketNT tidak dapat melanjutkan: %1$s</string>
@@ -290,6 +291,14 @@
     <string name="kept_battery">Izinkan PocketNT berjalan di latar belakang</string>
     <string name="kept_battery_about">Di Baterai, pilih setelan tanpa batasan.</string>
     <string name="kept_more">Selengkapnya</string>
+    <string name="kept_adb">Matikan batasnya lewat komputer</string>
+    <string name="kept_adb_about">Sekali jalan lewat adb; Android ini tidak punya sakelarnya.</string>
+    <string name="kept_adb_1213">Sambungkan perangkat ke komputer dengan USB debugging menyala, lalu jalankan baris ini sekali:\n\n%1$s</string>
+    <string name="kept_adb_12">Android 12 hanya punya batasnya, tanpa sakelar. Sambungkan perangkat ke komputer dengan USB debugging menyala, lalu jalankan baris ini sekali:\n\n%1$s\n\nAndroid bisa memasang kembali batasnya nanti; jika begitu, jalankan lagi.</string>
+    <string name="kept_adb_copy">Salin</string>
+    <string name="kept_adb_copied">Disalin</string>
+    <string name="kept_huawei">Izinkan PocketNT tetap jalan di Peluncuran aplikasi Huawei</string>
+    <string name="kept_huawei_about">Di sana, matikan Kelola otomatis untuk PocketNT, lalu aktifkan ketiganya: peluncuran otomatis, peluncuran sekunder, berjalan di latar belakang.</string>
     <string name="bar_clean">Kosongkan ruang</string>
     <string name="clean_looking">Mencari yang bisa dihapus…</string>
     <string name="clean_nothing">Tidak ada yang bisa dikosongkan.</string>
@@ -330,4 +339,12 @@
     <string name="external_return_short">Ponsel</string>
     <string name="external_touchpad_title">Mode touchpad</string>
     <string name="external_touchpad_hint">1 jari: gerakkan · Ketuk: klik · 2 jari: gulir / klik kanan · Tahan: seret</string>
+
+    <!-- Mouse capture -->
+    <string name="pointer_speed">Kecepatan penunjuk: %1$d%%</string>
+    <string name="pointer_speed_title">Kecepatan penunjuk</string>
+    <string name="pointer_speed_description" formatted="false">25-300%. Berlaku untuk mouse dan trackpad yang ditangkap, serta mouse layar sentuh. 100% adalah kecepatan semula.</string>
+    <string name="pointer_speed_reset" formatted="false">Atur ulang ke 100%</string>
+    <string name="bar_capture_mouse">Tangkap mouse</string>
+    <string name="mouse_capture_on">Mouse ditangkap oleh Windows. Buka menu PocketNT dengan sentuhan atau tombol menu di taskbar untuk mengubah setelan.</string>
 </resources>

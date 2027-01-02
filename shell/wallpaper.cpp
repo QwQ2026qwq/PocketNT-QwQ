@@ -58,17 +58,26 @@ static BYTE *load(const wchar_t *path, UINT width, UINT height) {
     return pixels;
 }
 
-void paint() {
-    wchar_t path[MAX_PATH] = L"";
-    DWORD size = sizeof path;
-    RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"WallPaper", RRF_RT_REG_SZ, nullptr, path, &size);
+static LPARAM g_size;  // of the screen that it was painted for
+
+static void wallpaper_path(wchar_t (&path)[MAX_PATH]) {
+    path[0] = 0;
+    DWORD bytes = sizeof path;
+    RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"WallPaper", RRF_RT_REG_SZ, nullptr, path, &bytes);
     if (!path[0]) {
         GetWindowsDirectoryW(path, MAX_PATH);
         lstrcatW(path, L"\\Web\\Wallpaper\\Windows\\img0.jpg");
     }
-    int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
+}
+
+void paint() {
+    wchar_t path[MAX_PATH] = L"";
+    wallpaper_path(path);
+    const int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
+    g_size = MAKELPARAM(w, h);
+    BYTE *pixels = load(path, static_cast<UINT>(w), static_cast<UINT>(h));
     HDC dc = GetDC(GetDesktopWindow());
-    if (BYTE *pixels = load(path, static_cast<UINT>(w), static_cast<UINT>(h))) {
+    if (pixels) {
         BITMAPINFO bi = {};
         bi.bmiHeader.biSize = sizeof bi.bmiHeader;
         bi.bmiHeader.biWidth = w;
@@ -83,6 +92,32 @@ void paint() {
         FillRect(dc, &all, GetSysColorBrush(COLOR_BACKGROUND));
     }
     ReleaseDC(GetDesktopWindow(), dc);
+}
+
+void fit(LPARAM size) {
+    if (size != g_size) paint();
+}
+
+Canvas *thumbnail(int width, int height) {
+    if (width <= 0 || height <= 0) return nullptr;
+    wchar_t path[MAX_PATH] = L"";
+    wallpaper_path(path);
+    auto *c = new Canvas(width, height);
+    BYTE *pixels = load(path, static_cast<UINT>(width), static_cast<UINT>(height));
+    if (pixels) {
+        BITMAPINFO bi = {};
+        bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+        bi.bmiHeader.biWidth = width;
+        bi.bmiHeader.biHeight = -height;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        SetDIBitsToDevice(c->dc, 0, 0, static_cast<DWORD>(width), static_cast<DWORD>(height), 0, 0, 0,
+                          static_cast<UINT>(height), pixels, &bi, DIB_RGB_COLORS);
+        HeapFree(GetProcessHeap(), 0, pixels);
+    } else {
+        c->fill({0, 0, width, height}, GetSysColor(COLOR_BACKGROUND));
+    }
+    return c;
 }
 
 }

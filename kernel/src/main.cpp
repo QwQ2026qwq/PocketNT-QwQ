@@ -14,6 +14,7 @@
 #include "boot.hpp"
 #include "console.hpp"
 #include "fs.hpp"
+#include "hostinfo.hpp"
 #include "linux.hpp"
 #include "log.hpp"
 #include "nls.hpp"
@@ -160,10 +161,15 @@ int main(int argc, char** argv) {
         setenv("POCKETNT_SCREEN", (root + "/../screen.bmp").c_str(), 1);
     // Where the GPU's process keeps the pipelines it has made: an app's own directory is /, where nothing can be written.
     if (!child) setenv("POCKETNT_GPU_CACHE", (root + ".pipelines").c_str(), 0);
-    fs_init(root);  // first: what serves a desktop reads the keyboard's layout from Windows' files, too
+    // First: what serves a desktop reads the keyboard's layout from Windows' files, and text that ANSI programs copy in its code page.
+    fs_init(root);
+    const Language& language = installed_language();
+    g_config.lcid = language.lcid;
+    g_config.acp = acp ? acp : language.acp;
+    g_config.oemcp = acp ? acp : language.oemcp;
     // The desktop this program shares with others. Serving a socket, this does not return.
     win32k::session_init(g_config.screen_w, g_config.screen_h, session_socket, kernel_args);
-    if (on_linux()) linux_allow_peers();  // not earlier: the first program goes on in a process of its own
+    linux_allow_peers();  // on phones, too: some kernels have Yama. Not earlier: the first program goes on in a process of its own
     // Before any thread exists and before the seccomp filter: the zygote that starts children.
     spawn_init(kernel_args);
     disc_init(root);
@@ -188,12 +194,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    const Language& language = installed_language();
-    g_config.lcid = language.lcid;
-    g_config.acp = acp ? acp : language.acp;
-    g_config.oemcp = acp ? acp : language.oemcp;
-    long n = sysconf(_SC_NPROCESSORS_ONLN);
-    g_config.cpus = n > 0 && n <= 64 ? static_cast<u32>(n) : 1;
+    g_config.cpus = win32k::session_processors(host_cpu_count());
 
     if (!child) {
         // The program: a Windows path, a System32 name, or a host file.
